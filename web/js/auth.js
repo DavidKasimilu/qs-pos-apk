@@ -49,6 +49,30 @@ export const Auth = {
           .eq('id', this.currentUser.id)
           .maybeSingle();
 
+        // Company-wide administrators have no store on their profile: they work on the store THIS device belongs to
+        // (the one chosen at first setup). Their profile is never changed; this only fills the in-memory copy.
+        this.shopChoices = null;
+        if (profile && profile.is_active !== false && profile.organization_id && !profile.shops
+            && ['admin', 'owner'].includes(String(profile.role))) {
+          let list = [];
+          try {
+            const r = await supabase.from('shops').select('*').eq('organization_id', profile.organization_id).order('name');
+            list = r.data || [];
+          } catch (e) { /* offline: handled below */ }
+          let wanted = null;
+          try { wanted = JSON.parse(localStorage.getItem('qs_pos_shop') || 'null')?.id || null; } catch (e) { /* ignore */ }
+          wanted = wanted || localStorage.getItem(CONFIG.STORAGE_KEYS.ACTIVE_SHOP);
+          const shop = list.find((s) => s.id === wanted) || (list.length === 1 ? list[0] : null);
+          if (shop) {
+            profile.shops = shop;
+            profile.shop_id = shop.id;
+          } else if (list.length > 1) {
+            this.shopChoices = list;
+            this.lastRejection = 'Choose the store this device belongs to.';
+            return null;                    // the sign-in screen asks which store, then syncs again
+          }
+        }
+
         // No guessing: without an active profile attached to a company and a shop there is no access.
         // (The old code fell back to "the first shop in the database".)
         if (!profile || profile.is_active === false || !profile.organization_id || !profile.shops) {
@@ -224,12 +248,6 @@ export const Auth = {
     }
     const payload = await res.json().catch(() => ({}));
 
-    // Admins, owners and managers must use their password
-    if (payload.error === 'use_password') {
-      const e = new Error(payload.message || 'This is an admin account. Please sign in with your password.');
-      e.code = 'use_password';
-      throw e;
-    }
     if (payload.error === 'ambiguous' || payload.error === 'locked') {
       throw new Error(payload.message || 'Please try again later.');
     }
@@ -239,7 +257,8 @@ export const Auth = {
     if ((res.status === 401 || res.status === 403) && !payload.error) {
       throw new Error('PIN sign-in is blocked by the server (Verify JWT must be switched off for the pin-auth function).');
     }
-    if (!res.ok || !payload.token_hash) throw new Error(payload.error || GENERIC);
+    if (res.status >= 500) throw new Error('Sign-in is temporarily unavailable. Please try again in a moment.');
+    if (!res.ok || !payload.token_hash) throw new Error(payload.message || payload.error || GENERIC);
 
     const { error } = await supabase.auth.verifyOtp({ token_hash: payload.token_hash, type: 'magiclink' });
     if (error) throw new Error(GENERIC);

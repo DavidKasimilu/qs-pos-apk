@@ -125,6 +125,56 @@ function bindSecurityPinPad() {
   if (btnBack) btnBack.onclick = () => { if (lockBusy) return; pinEntryBuffer = pinEntryBuffer.slice(0, -1); updatePinDots(); };
 }
 
+// Store picker for a company-wide administrator signing in on a new device (first setup only)
+function chooseShop(list) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:30000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:24px;';
+    const card = document.createElement('div');
+    card.style.cssText = 'background:#fff;border-radius:10px;width:100%;max-width:340px;max-height:80%;overflow:auto;padding:18px;';
+    card.innerHTML = '<div style="font-weight:800;font-size:1.05rem;margin-bottom:4px;">Which store is this device for?</div>' +
+      '<div style="font-size:.85rem;color:#64748b;margin-bottom:12px;">This tablet or phone will work for the store you choose.</div>';
+    const done = (v) => { wrap.remove(); resolve(v); };
+    list.forEach((shop) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = shop.name || 'Store';
+      b.style.cssText = 'display:block;width:100%;text-align:left;padding:14px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-size:1rem;font-weight:600;color:#0f172a;';
+      b.onclick = () => done(shop);
+      card.appendChild(b);
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    cancel.style.cssText = 'display:block;width:100%;padding:12px;border:0;background:none;color:#64748b;font-size:.95rem;';
+    cancel.onclick = () => done(null);
+    card.appendChild(cancel);
+    wrap.appendChild(card);
+    document.body.appendChild(wrap);
+  });
+}
+
+// Android back button (the native bridge calls this). Returns true when the app handled it.
+// The dial pad is the last screen: back from there leaves the app, and nothing ever goes back to the sign-in screen.
+window.QS_onBack = function () {
+  const lock = document.getElementById('screen-pin-lock');
+  if (lock && !lock.classList.contains('hidden')) return false;          // dial pad -> exit
+  const drawer = document.getElementById('side-drawer');
+  if (drawer?.classList.contains('active')) {                            // close the menu first
+    drawer.classList.remove('active');
+    document.getElementById('drawer-backdrop')?.classList.remove('active');
+    return true;
+  }
+  const open = document.querySelector('.pop-menu:not(.hidden), .overflow-menu-popup:not(.hidden)');
+  if (open) { open.classList.add('hidden'); return true; }
+  const view = Router.current;
+  if (['sales', 'products', 'inventory', 'settings'].includes(view)) {   // sub screens -> back to the POS
+    Router.navigate('pos', false);
+    return true;
+  }
+  return false;                                                          // POS / sign-in -> exit
+};
+
 async function verifyPinCode() {
   if (lockBusy) return;
   const pin = pinEntryBuffer;
@@ -1677,7 +1727,16 @@ function bindAuthFlows() {
       btn.disabled = true;
       btn.textContent = 'SIGNING IN...';
       try {
-        await Auth.signIn(email, pwd);
+        try {
+          await Auth.signIn(email, pwd);
+        } catch (signErr) {
+          // a company-wide administrator on a device with no store yet: choose the store, then finish
+          if (!Auth.shopChoices?.length) throw signErr;
+          const chosen = await chooseShop(Auth.shopChoices);
+          if (!chosen) { try { await Auth.signOut(); } catch (e) { /* ignore */ } return; }
+          localStorage.setItem('qs_pos_shop', JSON.stringify({ id: chosen.id, name: chosen.name || '' }));
+          if (!(await Auth.syncSession())) throw new Error(Auth.lastRejection || 'Sign-in could not be completed.');
+        }
         localStorage.setItem('qs_pos_last_email', email);
         document.getElementById('login-password').value = '';
         const shop = Auth.currentShop;

@@ -38,6 +38,7 @@ export const Router = {
   },
 
   renderView(viewName) {
+    this.current = viewName;
     Object.keys(this.screens).forEach((key) => {
       const el = this.screens[key];
       if (el) el.classList.add('hidden');
