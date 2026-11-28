@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>QuickSell POS Mobile</title>
+  
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0d9488" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  
+  <link rel="stylesheet" href="./css/mobile-theme.css" />
+  <link rel="stylesheet" href="./css/mobile-layout.css" />
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    /* Real visible height: 100vh on Android Chrome includes the area behind the address bar / nav buttons,
+       which pushed bottom buttons off-screen. Every screen is sized from this value instead. */
+    (function () {
+      function setH() { document.documentElement.style.setProperty('--app-h', window.innerHeight + 'px'); }
+      setH();
+      window.addEventListener('resize', setH);
+      window.addEventListener('orientationchange', function () { setTimeout(setH, 150); });
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', setH);
+    })();
+  </script>
+</head>
+<body>
+  <!-- hides the sign-in screen while the app decides where to start (no flash when unlocking or reopening) -->
+  <div id="boot-cover" style="position:fixed; inset:0; background:#ffffff; z-index:20000;"></div>
+  <script>setTimeout(function () { var c = document.getElementById('boot-cover'); if (c) c.remove(); }, 6000);</script>
+
+  <!-- ===================================================================== -->
+  <!-- 0. SCREEN LOCK / 4-DIGIT PIN ENTRY OVERLAY -->
+  <!-- ===================================================================== -->
+  <section id="screen-pin-lock" class="screen hidden" style="z-index:999; background:var(--primary-teal-dark); color:#fff; align-items:center; justify-content:center;">
+    <button type="button" class="icon-touch-btn lock-menu-btn" id="btn-lock-menu" aria-label="More"><i data-lucide="more-vertical"></i></button>
+    <div id="lock-menu" class="pop-menu hidden" style="right:8px; top:54px;">
+      <button type="button" id="btn-lock-exit">Exit</button>
+    </div>
+    <div style="text-align:center; padding:20px; max-width:320px; width:100%;">
+      <i data-lucide="lock" style="width:52px; height:52px; margin-bottom:12px; color:#fff;"></i>
+      <h2 style="font-size:1.4rem; font-weight:800; margin-bottom:4px;">TERMINAL LOCKED</h2>
+      <p id="lock-shop-name" style="font-size:0.85rem; opacity:0.85; margin-bottom:4px;"></p>
+      <p style="font-size:0.85rem; opacity:0.85; margin-bottom:24px;">Enter your 4-digit PIN</p>
+
+      <div id="pin-dots-wrap" style="display:flex; justify-content:center; gap:16px; margin-bottom:32px;">
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:14px; width:100%;">
+        <button type="button" class="pin-key-btn" data-key="1">1</button>
+        <button type="button" class="pin-key-btn" data-key="2">2</button>
+        <button type="button" class="pin-key-btn" data-key="3">3</button>
+        <button type="button" class="pin-key-btn" data-key="4">4</button>
+        <button type="button" class="pin-key-btn" data-key="5">5</button>
+        <button type="button" class="pin-key-btn" data-key="6">6</button>
+        <button type="button" class="pin-key-btn" data-key="7">7</button>
+        <button type="button" class="pin-key-btn" data-key="8">8</button>
+        <button type="button" class="pin-key-btn" data-key="9">9</button>
+        <button type="button" class="pin-key-btn" id="btn-pin-clear" style="font-size:0.9rem; font-weight:700;">CLR</button>
+        <button type="button" class="pin-key-btn" data-key="0">0</button>
+        <button type="button" class="pin-key-btn" id="btn-pin-backspace"><i data-lucide="delete"></i></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 1. SPLASH / ENTRY SCREEN -->
+  <!-- ===================================================================== -->
+  <section id="screen-splash" class="screen">
+    <div style="display:flex; justify-content:flex-end; align-self:stretch; width:100%; padding:8px 8px 0;">
+      <button type="button" class="icon-touch-btn" id="btn-splash-menu" aria-label="More" style="color:var(--text-main);"><i data-lucide="more-vertical"></i></button>
+    </div>
+    <div id="splash-menu" class="pop-menu hidden" style="right:12px; top:52px;">
+      <button type="button" id="btn-goto-register">Register</button>
+    </div>
+    <div class="splash-brand-center">
+      <div style="display:flex; flex-direction:column; align-items:center; gap:16px;">
+        <img src="./assets/icon-192.png" alt="QuickSell Logo" style="width:114px; height:114px; object-fit:contain;" />
+        <div style="text-align:center;">
+          <h1 style="font-size:1.75rem; font-weight:800; color:var(--text-main); letter-spacing:-0.5px;">QuickSell</h1>
+          <span style="font-size:0.75rem; color:var(--primary-teal); font-weight:700; letter-spacing:2px; display:block; margin-top:2px;">POINT OF SALE</span>
+        </div>
+      </div>
+    </div>
+    <!-- Elevated button bar to beat mobile browser bottom nav bar -->
+    <div style="width:100%; display:flex; flex-direction:column; gap:12px; margin-bottom:52px; padding:0 20px;">
+      <button type="button" class="btn-primary-blue" id="btn-goto-signin">Sign In</button>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 2. SIGN IN SCREEN -->
+  <!-- ===================================================================== -->
+  <section id="screen-signin" class="screen hidden">
+    <div class="auth-header-bar">
+      <button type="button" class="icon-touch-btn btn-back-splash" aria-label="Go Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+    </div>
+    <div class="auth-card-body">
+      <div style="text-align:center; margin-bottom:28px;">
+        <img src="./assets/icon-192.png" alt="Logo" style="width:48px; height:48px; border-radius:12px; margin-bottom:8px; object-fit:contain;" />
+        <h2 style="color:var(--primary-teal); font-size:1.25rem; font-weight:800;">SIGN IN</h2>
+      </div>
+      <form id="form-mobile-login" novalidate>
+        <div class="form-underline-group">
+          <label>Email</label>
+          <div class="underline-input-wrap">
+            <input type="email" id="login-email" autocomplete="email" />
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Password</label>
+          <div class="underline-input-wrap">
+            <input type="password" id="login-password" autocomplete="current-password" />
+            <button type="button" class="icon-touch-btn trailing-btn" id="toggle-pwd-login" aria-label="Toggle Password Visibility">
+              <i data-lucide="eye"></i>
+            </button>
+          </div>
+        </div>
+        <div style="text-align:right; margin-top:-14px; margin-bottom:20px;">
+          <a href="#" id="link-goto-forgot" style="font-size:0.8rem; color:var(--primary-teal); text-decoration:none; font-weight:600;">Forgot Password?</a>
+        </div>
+        <button type="submit" class="btn-primary-blue" id="btn-submit-login">SIGN IN</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 3. REGISTRATION SCREEN -->
+  <!-- ===================================================================== -->
+  <section id="screen-register" class="screen hidden">
+    <div class="auth-header-bar">
+      <button type="button" class="icon-touch-btn btn-back-splash" aria-label="Go Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+    </div>
+    <div class="auth-card-body" style="overflow-y:auto; padding-bottom:40px;">
+      <h2 style="color:var(--primary-teal); font-size:1.15rem; font-weight:800; text-align:center; margin-bottom:20px;">REGISTRATION</h2>
+      <form id="form-mobile-reg">
+        <div class="form-underline-group">
+          <label>Full Name</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="reg-fullname" required autocomplete="name" />
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Email</label>
+          <div class="underline-input-wrap">
+            <input type="email" id="reg-email" required autocomplete="email" />
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Password</label>
+          <div class="underline-input-wrap">
+            <input type="password" id="reg-password" required minlength="8" />
+            <button type="button" class="icon-touch-btn trailing-btn" id="toggle-pwd-reg" aria-label="Toggle Password Visibility">
+              <i data-lucide="eye"></i>
+            </button>
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Select your business type</label>
+          <div class="underline-input-wrap">
+            <select id="reg-biz-type" required>
+              <option value="retail">Retail Store</option>
+              <option value="supermarket">Supermarket</option>
+              <option value="restaurant">Restaurant / Bar</option>
+              <option value="pharmacy">Chemist / Pharmacy</option>
+              <option value="services">Services</option>
+              <option value="other">Other Business</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Business name</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="reg-biz-name" required />
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Country & Region</label>
+          <div class="underline-input-wrap">
+            <span id="lbl-reg-flag" style="font-size:1.2rem; margin-right:8px;">🇰🇪</span>
+            <select id="reg-country" required>
+              <option value="Kenya" data-code="+254" data-curr="KES" data-flag="🇰🇪" selected>Kenya (+254, KES)</option>
+              <option value="Tanzania" data-code="+255" data-curr="TZS" data-flag="🇹🇿">Tanzania (+255, TZS)</option>
+              <option value="Uganda" data-code="+256" data-curr="UGX" data-flag="🇺🇬">Uganda (+256, UGX)</option>
+              <option value="Rwanda" data-code="+250" data-curr="RWF" data-flag="🇷🇼">Rwanda (+250, RWF)</option>
+              <option value="Burundi" data-code="+257" data-curr="BIF" data-flag="🇧🇮">Burundi (+257, BIF)</option>
+              <option value="South Sudan" data-code="+211" data-curr="SSP" data-flag="🇸🇸">South Sudan (+211, SSP)</option>
+              <option value="Other" data-code="+" data-curr="USD" data-flag="🌐">Other / International</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Phone number</label>
+          <div class="underline-input-wrap">
+            <input type="tel" id="reg-phone" placeholder="+254 7..." required />
+          </div>
+        </div>
+        <button type="submit" class="btn-primary-blue" id="btn-submit-reg" style="margin-top:10px; margin-bottom:24px;">SUBMIT</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 4. 8-DIGIT OTP VERIFICATION SCREEN -->
+  <!-- ===================================================================== -->
+  <section id="screen-otp" class="screen hidden">
+    <div class="auth-header-bar">
+      <button type="button" class="icon-touch-btn" id="btn-back-otp" aria-label="Go Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+    </div>
+    <div class="auth-card-body">
+      <div style="text-align:center; margin-bottom:24px;">
+        <i data-lucide="shield-check" style="width:48px; height:48px; color:var(--primary-teal); margin-bottom:8px;"></i>
+        <h2 style="color:var(--primary-teal); font-size:1.2rem; font-weight:800;">VERIFY CODE</h2>
+        <p style="font-size:0.8rem; color:var(--text-muted); margin-top:6px;">
+          Enter the 8-digit OTP sent to: <br/><strong id="lbl-otp-target-email" style="color:var(--text-main);"></strong>
+        </p>
+      </div>
+      <form id="form-mobile-otp">
+        <div class="form-underline-group">
+          <label style="text-align:center;">8-Digit Security Token</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="inp-otp-code" pattern="[0-9]{8}" maxlength="8" placeholder="12345678" style="text-align:center; font-size:1.4rem; letter-spacing:6px; font-weight:700;" required />
+          </div>
+        </div>
+        <button type="submit" class="btn-primary-blue" id="btn-verify-otp" style="margin-top:20px;">CONFIRM & LOGIN</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 5. FORGOT PASSWORD & RECOVERY SCREENS -->
+  <!-- ===================================================================== -->
+  <section id="screen-forgot" class="screen hidden">
+    <div class="auth-header-bar">
+      <button type="button" class="icon-touch-btn btn-back-signin" aria-label="Go Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+    </div>
+    <div class="auth-card-body">
+      <h2 style="color:var(--primary-teal); font-size:1.2rem; font-weight:800; text-align:center; margin-bottom:12px;">RESET PASSWORD</h2>
+      <p style="font-size:0.82rem; color:var(--text-muted); text-align:center; margin-bottom:24px;">Enter your email address to receive a recovery code.</p>
+      <form id="form-mobile-forgot">
+        <div class="form-underline-group">
+          <label>Account Email</label>
+          <div class="underline-input-wrap">
+            <input type="email" id="forgot-email" required />
+          </div>
+        </div>
+        <button type="submit" class="btn-primary-blue" style="margin-top:16px;">SEND RESET CODE</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="screen-reset-password" class="screen hidden">
+    <div class="auth-header-bar">
+      <button type="button" class="icon-touch-btn btn-back-signin" aria-label="Go Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+    </div>
+    <div class="auth-card-body">
+      <h2 style="color:var(--primary-teal); font-size:1.2rem; font-weight:800; text-align:center; margin-bottom:20px;">NEW PASSWORD</h2>
+      <form id="form-mobile-reset-pass">
+        <div class="form-underline-group">
+          <label>8-Digit Recovery OTP</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="reset-otp-token" maxlength="8" pattern="[0-9]{8}" required style="letter-spacing:4px; text-align:center; font-weight:700;" />
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>New Password (min 8 characters)</label>
+          <div class="underline-input-wrap">
+            <input type="password" id="reset-new-password" minlength="8" required />
+          </div>
+        </div>
+        <button type="submit" class="btn-primary-blue" style="margin-top:16px;">UPDATE & SIGN IN</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 6. MAIN POS TERMINAL SCREEN -->
+  <!-- ===================================================================== -->
+  <section id="screen-pos" class="screen hidden">
+    <header class="pos-top-appbar">
+      <button type="button" class="icon-touch-btn" id="btn-open-drawer" aria-label="Open Menu">
+        <i data-lucide="menu"></i>
+      </button>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span id="appbar-offline-icon" style="display:none; color:#fef08a;" title="Operating Offline">
+          <i data-lucide="wifi-off" style="width:20px; height:20px;"></i>
+        </span>
+        <div class="appbar-actions">
+          <button type="button" class="icon-touch-btn" id="btn-apply-ticket-discount" aria-label="Apply Ticket Discount">
+            <i data-lucide="tag"></i>
+          </button>
+          <button type="button" class="icon-touch-btn" id="btn-open-customer-modal" aria-label="Select Customer">
+            <i data-lucide="user-plus"></i>
+          </button>
+          <button type="button" class="icon-touch-btn" id="btn-open-overflow" aria-label="More Options">
+            <i data-lucide="more-vertical"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 3-Dot Overflow Popup -->
+    <div id="overflow-popup" class="overflow-menu-popup hidden">
+      <button type="button" class="overflow-menu-item" id="opt-clear-cart">
+        <i data-lucide="trash-2" style="width:16px; height:16px; color:var(--danger-red);"></i>
+        <span>Clear items</span>
+      </button>
+      <button type="button" class="overflow-menu-item" id="opt-trigger-sync">
+        <i data-lucide="refresh-cw" style="width:16px; height:16px;"></i>
+        <span>Sync Catalog</span>
+      </button>
+    </div>
+
+    <!-- Offline Status Pill -->
+    <div id="connection-status-pill" style="display:none; font-size:0.75rem; text-align:center; padding:4px 0; background:#fef3c7; color:#92400e; font-weight:700;">
+      Offline Mode - Storing sales locally
+    </div>
+
+    <!-- Full-Width Charge Bar -->
+    <div class="pos-charge-bar" id="btn-charge-ticket">
+      <h2>CHARGE <span id="lbl-charge-amount">0.00</span> <span id="lbl-pos-currency" style="font-size:0.8rem;">KES</span></h2>
+    </div>
+
+    <!-- Category & Search Subbar -->
+    <div class="pos-filter-subbar">
+      <div class="category-dropdown-wrap">
+        <select id="sel-pos-category">
+          <option value="all">All Items</option>
+        </select>
+      </div>
+      <button type="button" class="icon-touch-btn search-toggle-btn" id="btn-toggle-search" aria-label="Toggle Search Bar">
+        <i data-lucide="search"></i>
+      </button>
+    </div>
+    
+    <!-- Collapsible Search Input -->
+    <div id="search-input-wrap" class="hidden" style="padding:8px 14px; background:#fff; border-bottom:1px solid var(--border-line);">
+      <input type="text" id="inp-pos-search" placeholder="Search by name, SKU or scan barcode..." style="width:100%; padding:8px 12px; border:1px solid var(--border-line); border-radius:4px; outline:none; font-size:0.9rem;" />
+    </div>
+
+    <!-- Product Rows List -->
+    <main class="pos-product-list" id="pos-items-container">
+      <p style="padding:24px; text-align:center; color:var(--text-muted); font-size:0.9rem;">Loading catalog...</p>
+    </main>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 7. SIDE NAVIGATION DRAWER -->
+  <!-- ===================================================================== -->
+  <div class="side-drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="side-drawer" id="side-drawer">
+    <div class="drawer-header">
+      <button type="button" id="btn-drawer-lock" class="drawer-lock-btn" aria-label="Lock terminal" title="Lock terminal"><i data-lucide="lock"></i></button>
+      <h3 style="font-size:1.15rem; font-weight:800;" id="drawer-user-role">ADMIN</h3>
+      <span style="font-size:0.8rem; opacity:0.9;" id="drawer-shop-name">Main Branch</span><br/>
+      <span style="font-size:0.7rem; opacity:0.75; font-family:monospace;" id="drawer-device-id">POS-01</span>
+    </div>
+    <nav class="drawer-menu-links">
+      <button type="button" class="drawer-link active" data-nav="pos">
+        <i data-lucide="credit-card"></i> <span>New Sale</span>
+      </button>
+      <button type="button" class="drawer-link" data-nav="sales">
+        <i data-lucide="receipt"></i> <span>Manage Sales</span>
+      </button>
+      <button type="button" class="drawer-link" data-nav="products">
+        <i data-lucide="package"></i> <span>Products</span>
+      </button>
+      <button type="button" class="drawer-link" data-nav="inventory">
+        <i data-lucide="truck"></i> <span>Inventory</span>
+      </button>
+      <button type="button" class="drawer-link" data-nav="settings">
+        <i data-lucide="settings"></i> <span>Settings</span>
+      </button>
+      <div style="border-top:1px solid #e2e8f0; margin:10px 0;"></div>
+      <button type="button" class="drawer-link" id="link-goto-backoffice" style="color:var(--primary-teal); font-weight:700;">
+        <i data-lucide="monitor"></i> <span>Back Office Portal</span>
+      </button>
+      <button type="button" class="drawer-link" id="btn-drawer-logout" style="color:var(--danger-red); margin-top:auto;">
+        <i data-lucide="log-out"></i> <span>Log Out</span>
+      </button>
+    </nav>
+    <div class="drawer-footer">
+      <span id="lbl-app-serial">QuickSell Mobile v1.2</span>
+    </div>
+  </aside>
+<!-- ===================================================================== -->
+  <!-- 8. SCREEN: MANAGE SALES (Past Receipts & Cash Management) -->
+  <!-- ===================================================================== -->
+  <section id="screen-sales" class="screen hidden">
+    <header class="pos-top-appbar">
+      <div style="display:flex; align-items:center; gap:2px; min-width:0;">
+        <button type="button" class="icon-touch-btn btn-back-pos" aria-label="Back"><i data-lucide="arrow-left"></i></button>
+        <button type="button" id="sales-title-btn" class="sales-title-btn"><span id="sales-title">Past receipts</span><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg></button>
+      </div>
+      <button type="button" class="icon-touch-btn" id="btn-receipts-date" aria-label="Pick a date" style="color:#fff;"><i data-lucide="calendar-days"></i></button>
+      <input type="date" id="inp-receipt-date" tabindex="-1" aria-hidden="true" style="position:absolute; right:10px; top:44px; width:1px; height:1px; opacity:0; pointer-events:none;" />
+    </header>
+    <div id="sales-title-menu" class="pop-menu hidden" style="left:44px; top:52px;">
+      <button type="button" data-sales-tab="receipts">Past receipts</button>
+      <button type="button" data-sales-tab="cash">Cash management</button>
+    </div>
+
+    <!-- Tab 1: Past Receipts -->
+    <div id="tab-sales-receipts" class="tab-content" style="flex:1; overflow-y:auto; padding:0;">
+      <div class="rc-search">
+        <input type="text" id="inp-receipt-search" placeholder="Search past receipts" autocomplete="off" />
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.8-4.8"/></svg>
+      </div>
+      <div id="receipt-date-chip" class="rc-chip hidden"><span id="receipt-date-chip-text"></span><button type="button" id="btn-clear-receipt-date" aria-label="Clear date">&times;</button></div>
+      <div id="receipts-list-container">
+        <p style="text-align:center; padding:30px; color:var(--text-muted);">Loading past receipts...</p>
+      </div>
+    </div>
+
+    <!-- Tab 2: Cash Management -->
+    <div id="tab-sales-cash" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:16px;">
+      <div style="background:var(--primary-teal-light); padding:16px; border-radius:8px; margin-bottom:16px;">
+        <span style="font-size:0.8rem; color:var(--primary-teal-dark); font-weight:700;">CURRENT SHIFT BALANCE</span>
+        <h2 id="lbl-shift-drawer-cash" style="font-size:1.8rem; color:var(--primary-teal-deep); margin-top:4px;">0.00 KES</h2>
+        <div id="cash-breakdown" style="margin-top:10px; font-size:0.8rem; color:var(--primary-teal-dark);"></div>
+      </div>
+      <div class="form-underline-group">
+        <label>Action Type</label>
+        <div class="underline-input-wrap">
+          <select id="cash-action-type">
+            <option value="in">Cash In / Opening Float</option>
+            <option value="out">Cash Out / Drop</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Amount (KES)</label>
+        <div class="underline-input-wrap">
+          <input type="number" step="0.01" id="inp-cash-action-amount" placeholder="0.00" />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Reason / Note</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="inp-cash-action-note" placeholder="e.g. Morning float, Bank drop" />
+        </div>
+      </div>
+      <button type="button" class="btn-primary-blue" id="btn-save-cash-action">RECORD CASH TRANSACTION</button>
+      <div style="font-size:0.75rem; font-weight:800; color:var(--primary-teal); letter-spacing:.06em; margin:20px 0 6px;">CASH ENTRIES THIS SHIFT</div>
+      <div id="cash-entries-list"></div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 9. SCREEN: PRODUCTS & CATALOG -->
+  <!-- ===================================================================== -->
+  <section id="screen-products" class="screen hidden">
+    <header class="pos-top-appbar">
+      <button type="button" class="icon-touch-btn btn-back-pos" aria-label="Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+      <h3 style="font-size:1.05rem; font-weight:700;">Products & Catalog</h3>
+      <div style="display:flex; align-items:center;">
+        <button type="button" class="icon-touch-btn" id="btn-catalog-search" aria-label="Search">
+          <i data-lucide="search"></i>
+        </button>
+        <button type="button" class="icon-touch-btn" id="btn-add-product-trigger" aria-label="Add Item">
+          <i data-lucide="plus"></i>
+        </button>
+        <button type="button" class="icon-touch-btn" id="btn-catalog-overflow" aria-label="Catalog Options">
+          <i data-lucide="more-vertical"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- Catalog Header 3-Dot Overflow Menu -->
+    <div id="catalog-overflow-popup" class="overflow-menu-popup hidden">
+      <button type="button" class="overflow-menu-item" id="opt-toggle-multi-select">
+        <i data-lucide="check-square" style="width:16px; height:16px;"></i>
+        <span>Select Multiple</span>
+      </button>
+    </div>
+
+    <!-- Batch Selection Action Bar -->
+    <div id="catalog-batch-bar" class="hidden" style="background:#f1f5f9; padding:8px 16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border-line);">
+      <span style="font-size:0.85rem; font-weight:700; color:var(--text-main);" id="lbl-batch-count">0 Selected</span>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn-outline-blue" id="btn-batch-delete-confirm" style="height:32px; padding:0 12px; font-size:0.75rem; color:var(--danger-red); border-color:var(--danger-red);">DELETE SELECTED</button>
+        <button type="button" class="btn-outline-blue" id="btn-batch-cancel" style="height:32px; padding:0 12px; font-size:0.75rem; border-color:var(--text-muted); color:var(--text-muted);">CANCEL</button>
+      </div>
+    </div>
+
+    <div style="display:flex; border-bottom:1px solid var(--border-line); background:#fff;">
+      <button type="button" class="tab-btn active" data-prod-tab="items" style="flex:1; padding:12px; border:none; background:none; font-weight:700; color:var(--primary-teal); border-bottom:2px solid var(--primary-teal);">Products</button>
+      <button type="button" class="tab-btn" data-prod-tab="categories" style="flex:1; padding:12px; border:none; background:none; font-weight:600; color:var(--text-muted);">Categories</button>
+    </div>
+    
+    <div id="catalog-search-wrap" class="hidden" style="padding:8px 14px; background:#fff; border-bottom:1px solid var(--border-line);">
+      <input type="text" id="inp-catalog-search" placeholder="Search products by name, SKU or barcode..." style="width:100%; padding:8px 12px; border:1px solid var(--border-line); border-radius:4px; outline:none; font-size:0.9rem;" />
+    </div>
+
+    <div id="tab-prod-items" class="tab-content" style="flex:1; overflow-y:auto;">
+      <div id="products-catalog-list"></div>
+    </div>
+    <div id="tab-prod-categories" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:12px;">
+      <button type="button" class="btn-outline-blue" id="btn-add-category-trigger" style="margin-bottom:14px; height:40px;">+ NEW CATEGORY</button>
+      <div id="categories-catalog-list"></div>
+    </div>
+  </section>
+  <!-- ===================================================================== -->
+  <!-- 10. SCREEN: INVENTORY (GRN, SA, TOG) -->
+  <!-- ===================================================================== -->
+  <section id="screen-inventory" class="screen hidden">
+    <header class="pos-top-appbar">
+      <button type="button" class="icon-touch-btn btn-back-pos" aria-label="Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+      <h3 style="font-size:1.05rem; font-weight:700;">Stock & Inventory</h3>
+      <div style="width:44px;"></div>
+    </header>
+    <div style="display:flex; border-bottom:1px solid var(--border-line); background:#fff;">
+      <button type="button" class="tab-btn active" data-inv-tab="grn" style="flex:1; padding:10px 4px; border:none; background:none; font-weight:700; color:var(--primary-teal); border-bottom:2px solid var(--primary-teal); font-size:0.85rem;">GRN</button>
+      <button type="button" class="tab-btn" data-inv-tab="sa" style="flex:1; padding:10px 4px; border:none; background:none; font-weight:600; color:var(--text-muted); font-size:0.85rem;">Stock Adj.</button>
+      <button type="button" class="tab-btn" data-inv-tab="tog" style="flex:1; padding:10px 4px; border:none; background:none; font-weight:600; color:var(--text-muted); font-size:0.85rem;">Transfer (TOG)</button>
+    </div>
+
+    <!-- Sub-tab 1: Goods Received Note (GRN) -->
+    <div id="tab-inv-grn" class="tab-content" style="flex:1; overflow-y:auto; padding:16px;">
+      <h4 style="margin-bottom:14px; font-size:0.95rem; color:var(--text-main);">Receive New Supplier Stock (GRN)</h4>
+      <div class="form-underline-group">
+        <label>Select Product</label>
+        <div class="underline-input-wrap">
+          <select id="grn-product-select"></select>
+        </div>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <div class="form-underline-group" style="flex:1;">
+          <label>Quantity Received</label>
+          <div class="underline-input-wrap">
+            <input type="number" id="grn-qty" min="1" required />
+          </div>
+        </div>
+        <div class="form-underline-group" style="flex:1;">
+          <label>Supplier Buying Cost</label>
+          <div class="underline-input-wrap">
+            <input type="number" step="0.01" id="grn-unit-cost" />
+          </div>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Supplier Name / Invoice No</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="grn-supplier-ref" placeholder="e.g. Mega Distributors #INV-928" />
+        </div>
+      </div>
+      <button type="button" class="btn-primary-blue" id="btn-commit-grn">RECEIVE STOCK</button>
+    </div>
+
+    <!-- Sub-tab 2: Stock Adjustment (SA) -->
+    <div id="tab-inv-sa" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:16px;">
+      <h4 style="margin-bottom:14px; font-size:0.95rem; color:var(--text-main);">Correct / Adjust On-Hand Stock (SA)</h4>
+      <div class="form-underline-group">
+        <label>Select Product</label>
+        <div class="underline-input-wrap">
+          <select id="sa-product-select"></select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Adjustment Type</label>
+        <div class="underline-input-wrap">
+          <select id="sa-type">
+            <option value="damage">Damage / Expired (-)</option>
+            <option value="loss">Loss / Theft (-)</option>
+            <option value="count">Physical Audit Count (=)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Quantity Count / Delta</label>
+        <div class="underline-input-wrap">
+          <input type="number" id="sa-qty" required />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Audit Reason</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="sa-reason" placeholder="e.g. Broken in transit" />
+        </div>
+      </div>
+      <button type="button" class="btn-primary-blue" id="btn-commit-sa">SUBMIT ADJUSTMENT</button>
+    </div>
+
+    <!-- Sub-tab 3: Transfer of Goods (TOG) -->
+    <div id="tab-inv-tog" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:16px;">
+      <h4 style="margin-bottom:14px; font-size:0.95rem; color:var(--text-main);">Transfer Goods to Branch (TOG)</h4>
+      <div class="form-underline-group">
+        <label>Destination Branch</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="tog-destination-branch" placeholder="Branch Name or Code" required />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Select Product</label>
+        <div class="underline-input-wrap">
+          <select id="tog-product-select"></select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Transfer Quantity</label>
+        <div class="underline-input-wrap">
+          <input type="number" id="tog-qty" min="1" required />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Dispatch Tracking Note</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="tog-note" placeholder="e.g. Courier rider #4" />
+        </div>
+      </div>
+      <button type="button" class="btn-primary-blue" id="btn-commit-tog">DISPATCH TRANSFER</button>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 11. SCREEN: SETTINGS (Software, Printers & Security PIN) -->
+  <!-- ===================================================================== -->
+  <section id="screen-settings" class="screen hidden">
+    <header class="pos-top-appbar">
+      <button type="button" class="icon-touch-btn btn-back-pos" aria-label="Back">
+        <i data-lucide="arrow-left"></i>
+      </button>
+      <h3 style="font-size:1.05rem; font-weight:700;">Settings</h3>
+      <div style="width:44px;"></div>
+    </header>
+    <div style="display:flex; border-bottom:1px solid var(--border-line); background:#fff;">
+      <button type="button" class="tab-btn active" data-settings-tab="software" style="flex:1; padding:12px; border:none; background:none; font-weight:700; color:var(--primary-teal); border-bottom:2px solid var(--primary-teal);">Software</button>
+      <button type="button" class="tab-btn" data-settings-tab="printers" style="flex:1; padding:12px; border:none; background:none; font-weight:600; color:var(--text-muted);">Printers</button>
+      <button type="button" class="tab-btn" data-settings-tab="security" style="flex:1; padding:12px; border:none; background:none; font-weight:600; color:var(--text-muted);">Security</button>
+    </div>
+
+    <!-- Software Customization -->
+    <div id="tab-settings-software" class="tab-content" style="flex:1; overflow-y:auto; padding:16px;">
+      <div class="form-underline-group">
+        <label>Currency</label>
+        <div class="underline-input-wrap">
+          <select id="set-currency"><option value="KES">KES</option></select>
+        </div>
+        <div id="set-currency-hint" style="font-size:0.75rem; color:var(--text-muted); margin-top:4px;"></div>
+      </div>
+      <div class="form-underline-group">
+        <label>Screen Timeout (Keep Screen Awake)</label>
+        <div class="underline-input-wrap">
+          <select id="set-wakelock">
+            <option value="enabled" selected>Always Awake (Prevent Sleep)</option>
+            <option value="disabled">System Default</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Haptic Vibration Feedback</label>
+        <div class="underline-input-wrap">
+          <select id="set-haptics">
+            <option value="enabled" selected>Enabled</option>
+            <option value="disabled">Disabled</option>
+          </select>
+        </div>
+      </div>
+      <button type="button" class="btn-primary-blue" id="btn-save-software-settings">SAVE PREFERENCES</button>
+    </div>
+
+    <!-- Printer Hardware -->
+    <div id="tab-settings-printers" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:16px;">
+      <div class="form-underline-group">
+        <label>Printer Connection</label>
+        <div class="underline-input-wrap">
+          <select id="set-printer-type">
+            <option value="system" selected>Android Print Dialog</option>
+          </select>
+        </div>
+      </div>
+      <p style="font-size:0.75rem; color:var(--text-muted); margin:-4px 0 14px;">Bluetooth, USB and network thermal printers work through the Android print service (for example RawBT, or your printer maker's print plugin). Install it, pair the printer, then pick it in the print dialog.</p>
+      <div class="form-underline-group">
+        <label>Paper Width</label>
+        <div class="underline-input-wrap">
+          <select id="set-paper-width">
+            <option value="58" selected>58mm Handheld Roll</option>
+            <option value="80">80mm Countertop Roll</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Auto-Print Receipt on Charge</label>
+        <div class="underline-input-wrap">
+          <select id="set-auto-print">
+            <option value="yes" selected>Automatic</option>
+            <option value="no">Off (use the Print Receipt button)</option>
+          </select>
+        </div>
+      </div>
+      <button type="button" class="btn-outline-blue" id="btn-test-print" style="margin-bottom:12px;">TEST PRINT RECEIPT</button>
+      <button type="button" class="btn-primary-blue" id="btn-save-printer-settings">SAVE PRINTER CONFIG</button>
+    </div>
+
+    <!-- Security PIN Setup -->
+    <div id="tab-settings-security" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:16px;">
+      <h4 style="font-size:0.95rem; margin-bottom:12px; color:var(--text-main);">Sign-in PIN</h4>
+      <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:20px;">
+        Set a 4-digit PIN to sign in quickly with your email + PIN when the terminal is locked or shared. Cashiers and staff only; administrators and managers use their password.
+      </p>
+      <div class="form-underline-group">
+        <label>Sign-in PIN</label>
+        <div class="underline-input-wrap">
+          <select id="set-pin-enabled">
+            <option value="disabled" selected>Disabled</option>
+            <option value="enabled">Enabled</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>New 4-Digit PIN</label>
+        <div class="underline-input-wrap">
+          <input type="password" id="set-pin-code" maxlength="4" pattern="[0-9]{4}" placeholder="••••" style="letter-spacing:6px; font-weight:700;" />
+        </div>
+      </div>
+      <button type="button" class="btn-primary-blue" id="btn-save-pin-settings">SAVE SIGN-IN PIN</button>
+    </div>
+  </section>
+  <!-- ===================================================================== -->
+  <!-- 12. MODAL: ITEM CUSTOMIZER -->
+  <!-- ===================================================================== -->
+  <div id="modal-item-customizer" class="screen hidden" style="background:#ffffff; z-index:200;">
+    <div class="auth-header-bar" style="justify-content:space-between; border-bottom:1px solid #e2e8f0;">
+      <button type="button" class="icon-touch-btn" id="btn-close-customizer" aria-label="Close Customizer">
+        <i data-lucide="x"></i>
+      </button>
+      <h3 id="customizer-item-name" style="font-size:1rem; font-weight:700;">Item</h3>
+      <button type="button" id="btn-confirm-item-add" style="background:none; border:none; color:var(--primary-teal); font-weight:800; font-size:0.95rem; cursor:pointer; padding:8px 12px;">ADD</button>
+    </div>
+    <div style="padding:20px; overflow-y:auto; flex:1;">
+      <div style="margin-bottom:24px;">
+        <label style="font-size:0.8rem; color:var(--text-muted); display:block; margin-bottom:8px;">Quantity</label>
+        <div style="display:flex; align-items:center; gap:16px;">
+          <button type="button" style="width:44px; height:44px; background:#f1f5f9; border:none; font-size:1.3rem; border-radius:4px; cursor:pointer;" id="btn-qty-minus">-</button>
+          <input type="number" id="inp-custom-qty" value="1" min="1" step="any" style="flex:1; text-align:center; border:none; border-bottom:1.5px solid var(--border-line); font-size:1.2rem; font-weight:700; padding:6px; outline:none;" />
+          <button type="button" style="width:44px; height:44px; background:#f1f5f9; border:none; font-size:1.3rem; border-radius:4px; cursor:pointer;" id="btn-qty-plus">+</button>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Unit Price</label>
+        <div class="underline-input-wrap">
+          <input type="number" step="0.01" id="inp-custom-price" />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Line Discount</label>
+        <div class="underline-input-wrap" style="display:flex; align-items:center;">
+          <button type="button" id="btn-disc-mode-fixed" style="padding:6px 12px; border:none; background:#f1f5f9; font-weight:700; border-radius:3px; cursor:pointer;">VAL</button>
+          <input type="number" step="0.01" id="inp-custom-discount" value="0.00" style="flex:1; margin:0 8px;" />
+          <button type="button" id="btn-disc-mode-pct" style="padding:6px 12px; border:none; background:var(--primary-teal-light); color:var(--primary-teal); font-weight:700; border-radius:3px; cursor:pointer;">%</button>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Remark / Notes</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="inp-custom-remark" placeholder="e.g. Extra hot" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 13. MODAL: CUSTOMER SELECTOR -->
+  <!-- ===================================================================== -->
+  <div id="modal-customer" class="screen hidden" style="background:#ffffff; z-index:200;">
+    <div class="auth-header-bar" style="justify-content:space-between; border-bottom:1px solid #e2e8f0;">
+      <button type="button" class="icon-touch-btn" id="btn-close-customer" aria-label="Close Customer Selector">
+        <i data-lucide="x"></i>
+      </button>
+      <h3 style="font-size:1rem; font-weight:700;">Select Customer</h3>
+      <div style="width:44px;"></div>
+    </div>
+    <div style="padding:14px; border-bottom:1px solid #f1f5f9;">
+      <input type="text" id="inp-search-customer" placeholder="Search customer by name or phone..." style="width:100%; padding:10px 12px; border:1px solid var(--border-line); border-radius:4px; font-size:0.9rem; outline:none;" />
+    </div>
+    <div style="padding:12px 14px; border-bottom:1px solid #f1f5f9;">
+      <button type="button" class="btn-outline-blue" id="btn-show-add-customer" style="height:38px; font-size:0.85rem;">+ ADD NEW CUSTOMER</button>
+    </div>
+    <div id="customer-list-wrap" style="flex:1; overflow-y:auto; padding:10px 14px;"></div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 14. MODAL: ADD / EDIT CUSTOMER -->
+  <!-- ===================================================================== -->
+  <div id="modal-add-customer" class="screen hidden" style="background:#ffffff; z-index:210; overflow-y:auto;">
+    <div class="auth-header-bar" style="justify-content:space-between; border-bottom:1px solid #e2e8f0;">
+      <button type="button" class="icon-touch-btn" id="btn-close-add-customer" aria-label="Close">
+        <i data-lucide="x"></i>
+      </button>
+      <h3 id="lbl-modal-customer-title" style="font-size:1rem; font-weight:700;">Add New Customer</h3>
+      <button type="button" id="btn-save-customer" style="background:none; border:none; color:var(--primary-teal); font-weight:800; font-size:0.95rem; cursor:pointer; padding:8px 12px;">SAVE</button>
+    </div>
+    <form id="form-new-customer" style="padding:20px;">
+      <input type="hidden" id="cust-edit-id" value="" />
+      <div class="form-underline-group">
+        <label>Customer Code</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="cust-code" readonly style="font-weight:700; color:var(--primary-teal-dark);" />
+        </div>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <div class="form-underline-group" style="flex:1;">
+          <label>First Name</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="cust-firstname" required />
+          </div>
+        </div>
+        <div class="form-underline-group" style="flex:1;">
+          <label>Last Name</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="cust-lastname" required />
+          </div>
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Email Address</label>
+        <div class="underline-input-wrap">
+          <input type="email" id="cust-email" />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Phone Number</label>
+        <div class="underline-input-wrap">
+          <input type="tel" id="cust-phone" placeholder="+254 7..." required />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Street Address</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="cust-address" />
+        </div>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <div class="form-underline-group" style="flex:1;">
+          <label>City</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="cust-city" />
+          </div>
+        </div>
+        <div class="form-underline-group" style="flex:1;">
+          <label>Region / County</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="cust-region" />
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <div class="form-underline-group" style="flex:1;">
+          <label>Postal Code</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="cust-postal" />
+          </div>
+        </div>
+        <div class="form-underline-group" style="flex:1;">
+          <label>Country</label>
+          <div class="underline-input-wrap">
+            <select id="cust-country">
+              <option value="Kenya" selected>Kenya</option>
+              <option value="Tanzania">Tanzania</option>
+              <option value="Uganda">Uganda</option>
+              <option value="Rwanda">Rwanda</option>
+              <option value="Burundi">Burundi</option>
+              <option value="South Sudan">South Sudan</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </form>
+  </div>
+   <!-- ===================================================================== -->
+  <!-- 15. MODAL: ADD / EDIT PRODUCT (WITH IMAGE UPLOAD) -->
+  <!-- ===================================================================== -->
+  <div id="modal-add-product" class="screen hidden" style="background:#ffffff; z-index:210; overflow-y:auto;">
+    <div class="auth-header-bar" style="justify-content:space-between; border-bottom:1px solid #e2e8f0;">
+      <button type="button" class="icon-touch-btn" id="btn-close-add-product" aria-label="Close">
+        <i data-lucide="x"></i>
+      </button>
+      <h3 id="lbl-modal-product-title" style="font-size:1rem; font-weight:700;">Add Product</h3>
+      <button type="button" id="btn-save-new-product" style="background:none; border:none; color:var(--primary-teal); font-weight:800; font-size:0.95rem; cursor:pointer; padding:8px 12px;">SAVE</button>
+    </div>
+    <form id="form-new-product" style="padding:20px;">
+      <input type="hidden" id="prod-edit-id" value="" />
+      
+      <!-- Product Image Selection & Preview -->
+      <div style="display:flex; flex-direction:column; align-items:center; margin-bottom:20px;">
+        <div id="prod-img-preview-box" style="width:84px; height:84px; border-radius:12px; background:#f1f5f9; border:1px dashed var(--border-line); display:flex; align-items:center; justify-content:center; overflow:hidden; margin-bottom:8px; position:relative;">
+          <img id="img-preview-thumb" src="" alt="Preview" class="hidden" style="width:100%; height:100%; object-fit:cover;" />
+          <i id="img-preview-placeholder" data-lucide="image-plus" style="width:32px; height:32px; color:var(--text-muted);"></i>
+        </div>
+        <label for="file-prod-image" class="btn-outline-blue" style="height:32px; width:auto; padding:0 16px; font-size:0.75rem; display:inline-flex; align-items:center;">
+          SELECT IMAGE
+        </label>
+        <input type="file" id="file-prod-image" accept="image/*" class="hidden" />
+        <input type="hidden" id="prod-existing-image-url" value="" />
+      </div>
+
+      <div class="form-underline-group">
+        <label>Product Name</label>
+        <div class="underline-input-wrap">
+          <input type="text" id="prod-name" required />
+        </div>
+      </div>
+      <div class="form-underline-group">
+        <label>Category</label>
+        <div class="underline-input-wrap">
+          <select id="prod-category-select" required></select>
+        </div>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <div class="form-underline-group" style="flex:1;">
+          <label>Retail Price</label>
+          <div class="underline-input-wrap">
+            <input type="number" step="0.01" id="prod-retail-price" required />
+          </div>
+        </div>
+        <div class="form-underline-group" style="flex:1;">
+          <label>Cost Price</label>
+          <div class="underline-input-wrap">
+            <input type="number" step="0.01" id="prod-cost-price" />
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <div class="form-underline-group" style="flex:1;">
+          <label>Barcode / SKU</label>
+          <div class="underline-input-wrap">
+            <input type="text" id="prod-sku" />
+          </div>
+        </div>
+        <div class="form-underline-group" style="flex:1;">
+          <label>Initial / Cur Stock</label>
+          <div class="underline-input-wrap">
+            <input type="number" id="prod-initial-stock" value="0" />
+          </div>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 16. MODAL: TENDER / CHECKOUT -->
+  <!-- ===================================================================== -->
+  <!-- Receipt view -->
+  <div id="screen-receipt-view" class="screen hidden" style="background:#fff; z-index:190;">
+    <div class="pos-top-appbar">
+      <div style="display:flex; align-items:center; gap:4px; min-width:0;">
+        <button type="button" class="icon-touch-btn" id="btn-rv-back" aria-label="Back" style="color:#fff;"><i data-lucide="arrow-left"></i></button>
+        <h3 id="rv-title" style="font-size:1.1rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Receipt</h3>
+      </div>
+      <button type="button" class="icon-touch-btn" id="btn-rv-menu" aria-label="More" style="color:#fff;"><i data-lucide="more-vertical"></i></button>
+    </div>
+    <div id="rv-menu" class="pop-menu hidden" style="right:8px; top:52px;">
+      <button type="button" data-rv="print">Print receipt</button>
+      <button type="button" data-rv="send">Send receipt</button>
+      <button type="button" data-rv="share">Share</button>
+    </div>
+    <div id="rv-body" style="flex:1; overflow-y:auto;"></div>
+  </div>
+
+  <!-- Checkout: Payment -> Split -> Payment done -->
+  <div id="screen-payment" class="screen hidden" style="background:#f1f5f9; z-index:190;">
+    <div class="pos-top-appbar">
+      <div style="display:flex; align-items:center; gap:4px;">
+        <button type="button" class="icon-touch-btn" id="btn-pay-back" aria-label="Back" style="color:#fff;"><i data-lucide="arrow-left"></i></button>
+        <h3 style="font-size:1.1rem; font-weight:600;">Payment</h3>
+      </div>
+      <div style="display:flex; align-items:center;">
+        <button type="button" class="icon-touch-btn" id="btn-pay-customer" aria-label="Add customer" style="color:#fff;"><i data-lucide="user-plus"></i></button>
+        <button type="button" id="btn-pay-split" class="pay-link-btn">SPLIT</button>
+      </div>
+    </div>
+    <div class="pay-body">
+      <div id="pay-total" class="pay-big">0.00</div>
+      <div class="pay-sub">Total <span id="pay-cur"></span></div>
+      <div class="pay-methods">
+        <button type="button" class="pay-method active" data-pay-method="cash">Cash</button>
+        <button type="button" class="pay-method" data-pay-method="mpesa">Mobile Money</button>
+        <button type="button" class="pay-method" data-pay-method="card">Card</button>
+      </div>
+      <div id="pay-cash-wrap">
+        <div class="pay-sub" style="margin-top:28px;">Cash received</div>
+        <input type="number" inputmode="decimal" step="0.01" id="pay-cash-input" class="pay-input" />
+        <div class="pay-change-row"><span>Change</span><strong id="pay-change">0.00</strong></div>
+      </div>
+      <div id="pay-ref-wrap" class="hidden">
+        <div class="pay-sub" id="pay-ref-label" style="margin-top:28px;">Reference code</div>
+        <input type="text" id="pay-ref" class="pay-input" placeholder="e.g. QK891829 (optional)" />
+      </div>
+    </div>
+    <div class="pay-footer"><button type="button" class="btn-primary-blue" id="btn-pay-charge">CHARGE</button></div>
+  </div>
+
+  <div id="screen-split" class="screen hidden" style="background:#f1f5f9; z-index:190;">
+    <div class="pos-top-appbar">
+      <div style="display:flex; align-items:center; gap:4px;">
+        <button type="button" class="icon-touch-btn" id="btn-split-back" aria-label="Back" style="color:#fff;"><i data-lucide="arrow-left"></i></button>
+        <h3 style="font-size:1.1rem; font-weight:600;">Split</h3>
+      </div>
+    </div>
+    <div class="pay-body" style="padding-top:22px;">
+      <div id="split-remaining" class="pay-big">0.00</div>
+      <div class="pay-sub">Remaining <span id="split-cur"></span></div>
+      <div class="split-stepper">
+        <button type="button" id="split-minus" aria-label="Fewer payments"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button>
+        <div><strong id="split-count">2</strong><span>Payments</span></div>
+        <button type="button" id="split-plus" aria-label="More payments"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5v14"/></svg></button>
+      </div>
+      <div id="split-rows"></div>
+    </div>
+  </div>
+
+  <div id="screen-paid" class="screen hidden" style="background:#f1f5f9; z-index:190;">
+    <div class="pos-top-appbar" style="justify-content:flex-end;">
+      <button type="button" class="icon-touch-btn" id="btn-paid-share" aria-label="Share receipt" style="color:#fff;"><i data-lucide="share-2"></i></button>
+    </div>
+    <div class="pay-body" style="padding-top:30px;">
+      <div class="paid-check"><svg viewBox="0 0 24 24" width="100" height="100" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.5 3 3 6-6.5"/></svg></div>
+      <div class="paid-stats">
+        <div><strong id="paid-total">0.00</strong><span>Total paid</span></div>
+        <div class="paid-vr"></div>
+        <div><strong id="paid-change">0.00</strong><span>Change</span></div>
+      </div>
+      <div id="paid-offline" class="paid-note hidden">Saved on this phone. It will sync when you are back online.</div>
+      <div class="paid-email">
+        <input type="email" inputmode="email" id="paid-email" placeholder="Enter email address" />
+        <button type="button" id="btn-paid-send">SEND RECEIPT</button>
+      </div>
+      <button type="button" id="btn-paid-print" class="paid-print"><i data-lucide="printer"></i> PRINT RECEIPT</button>
+    </div>
+    <div class="pay-footer" style="padding:0;"><button type="button" class="btn-primary-blue" id="btn-paid-new" style="border-radius:0; height:56px;">START NEW SALE</button></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
