@@ -40,11 +40,17 @@ patch('js/auth.js',
   "from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm'",
   "from '../vendor/supabase.js'");
 
-// 2) Lucide icons, local copy + native bridge, both loaded before the app module
-const lucideSrc = ['dist/umd/lucide.min.js', 'dist/umd/lucide.js']
-  .map((p) => path.join(root, 'node_modules', 'lucide', p)).find((p) => fs.existsSync(p));
-if (!lucideSrc) { console.error('[prepare-web] lucide UMD build not found in node_modules'); process.exit(1); }
-fs.copyFileSync(lucideSrc, path.join(www, 'vendor', 'lucide.min.js'));
+// 2) Lucide icons: bundled into one script that exposes the same global (window.lucide) the CDN build did
+await build({
+  stdin: {
+    contents: "import { createIcons, icons } from 'lucide';\n" +
+      "window.lucide = { icons, createIcons: (o) => createIcons({ icons, ...(o || {}) }) };",
+    resolveDir: root, sourcefile: 'lucide-entry.js',
+  },
+  bundle: true, format: 'iife', minify: true, target: 'es2020', platform: 'browser',
+  outfile: path.join(www, 'vendor', 'lucide.min.js'),
+  logLevel: 'warning',
+});
 
 const bridge = fs.readFileSync(path.join(root, 'scripts', 'native-bridge.js'), 'utf8')
   .replace('__RECEIPT_BASE__', cfg.receiptBaseUrl);

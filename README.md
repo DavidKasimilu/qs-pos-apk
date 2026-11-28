@@ -7,8 +7,11 @@ Your web code lives untouched in `web/`; GitHub Actions turns it into an install
 
 1. Create a GitHub repo (or a branch) and push everything in this folder.
 2. Open the **Actions** tab → **Build Android APK** (runs on every push; or press **Run workflow**).
-3. When it turns green (about 5–8 min), open the run → **Artifacts** → download `QuickSellPOS-v…apk` (zip, unzip it).
-4. Copy the APK to the phone and install (allow "install unknown apps" once).
+3. When it turns green (about 5–8 min) the APK is published under the repo's **Releases** page. Download it from there, or open the phone browser at
+   `https://github.com/<you>/<repo>/releases/latest/download/QuickSellPOS-latest.apk` (always the newest build).
+4. Install it on the phone (allow "install unknown apps" once).
+
+If the repo is private, only people signed in with access can download. If the workflow can't create releases, enable Settings → Actions → General → Workflow permissions → **Read and write**.
 
 ## Updating the app later (install over the old one)
 
