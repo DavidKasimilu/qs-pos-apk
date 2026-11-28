@@ -5,6 +5,9 @@ on:
     branches: ['**']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -22,6 +25,8 @@ jobs:
           java-version: 21
 
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -70,10 +75,34 @@ jobs:
           C=$(grep -o 'versionCode [0-9]*' android/app/build.gradle | cut -d' ' -f2)
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/QuickSellPOS-v${V}-${C}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/QuickSellPOS-latest.apk"
           echo "file=QuickSellPOS-v${V}-${C}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${V}-build${C}" >> "$GITHUB_OUTPUT"
+          echo "version=${V}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: ${{ steps.name.outputs.file }}
-          path: dist/*.apk
-          retention-days: 30
+          tag_name: ${{ steps.name.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: QuickSell POS v${{ steps.name.outputs.version }} (${{ github.ref_name }})
+          make_latest: true
+          files: |
+            dist/${{ steps.name.outputs.file }}.apk
+            dist/QuickSellPOS-latest.apk
+          body: |
+            **Download APK:** [${{ steps.name.outputs.file }}.apk](https://github.com/${{ github.repository }}/releases/download/${{ steps.name.outputs.tag }}/${{ steps.name.outputs.file }}.apk)
+
+            Always-newest link: https://github.com/${{ github.repository }}/releases/latest/download/QuickSellPOS-latest.apk
+
+            Branch: `${{ github.ref_name }}` · Commit: `${{ github.sha }}`
+            Install over the previous version; data and login are kept.
+
+      - name: Download links in run summary
+        run: |
+          {
+            echo "### APK ready"
+            echo "- [Download this build](https://github.com/${{ github.repository }}/releases/download/${{ steps.name.outputs.tag }}/${{ steps.name.outputs.file }}.apk)"
+            echo "- [Newest APK (stable link)](https://github.com/${{ github.repository }}/releases/latest/download/QuickSellPOS-latest.apk)"
+            echo "- [All releases](https://github.com/${{ github.repository }}/releases)"
+          } >> "$GITHUB_STEP_SUMMARY"
