@@ -7,6 +7,22 @@
   if (!C || !C.isNativePlatform || !C.isNativePlatform()) return;
 
   window.QS_NATIVE = true;
+
+  /* The Android side reports how much of the page sits under the status / navigation bar. */
+  function applyInsets() {
+    try {
+      if (!window.QSInsets) return;
+      var root = document.documentElement;
+      root.style.setProperty('--qs-sat', window.QSInsets.top() + 'px');
+      root.style.setProperty('--qs-sab', window.QSInsets.bottom() + 'px');
+    } catch (e) {}
+  }
+  applyInsets();
+  document.addEventListener('DOMContentLoaded', applyInsets);
+  window.addEventListener('resize', applyInsets);
+  window.addEventListener('orientationchange', function () { setTimeout(applyInsets, 200); });
+  var insetTicks = 0;
+  var insetTimer = setInterval(function () { applyInsets(); if (++insetTicks > 20) clearInterval(insetTimer); }, 250);
   window.QS_RECEIPT_BASE = '__RECEIPT_BASE__';
 
   function plugin(name) {

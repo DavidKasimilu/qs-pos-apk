@@ -27,6 +27,18 @@ let pinEntryBuffer = '';
 const LOCK_FLAG = 'qs_pos_locked';
 const getStoredShop = () => { try { return JSON.parse(localStorage.getItem('qs_pos_shop') || 'null'); } catch (e) { return null; } };
 let lockBusy = false;
+// Once this device has been set up (password sign-in), every fresh launch of the app opens on the dial pad.
+// UNLOCKED_FLAG lives in sessionStorage: it survives the reload that follows a PIN unlock, but not closing the app.
+const UNLOCKED_FLAG = 'qs_pos_unlocked_this_launch';
+function hasSavedLogin() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (/^sb-.*-auth-token$/.test(k) && localStorage.getItem(k)) return true;   // Supabase keeps the login here until sign-out
+    }
+  } catch (e) { /* ignore */ }
+  return false;
+}
 function removeBootCover() { document.getElementById('boot-cover')?.remove(); }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -63,6 +75,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateOnlineStatus(navigator.onLine);
 
   try {
+    const freshLaunch = sessionStorage.getItem(UNLOCKED_FLAG) !== '1';
+    if (freshLaunch && getStoredShop()?.id && hasSavedLogin()) localStorage.setItem(LOCK_FLAG, '1');
     if (localStorage.getItem(LOCK_FLAG) === '1') {
       if (getStoredShop()?.id) {
         Auth.syncSession().catch(() => {});   // keep syncing offline sales in the background while locked
@@ -109,21 +123,6 @@ function bindSecurityPinPad() {
 
   const btnBack = document.getElementById('btn-pin-backspace');
   if (btnBack) btnBack.onclick = () => { if (lockBusy) return; pinEntryBuffer = pinEntryBuffer.slice(0, -1); updatePinDots(); };
-
-  // 3-dot menu on the lock screen: Exit -> the main sign-in screen
-  const menu = document.getElementById('lock-menu');
-  document.getElementById('btn-lock-menu').onclick = (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); };
-  document.addEventListener('click', () => menu.classList.add('hidden'));
-  document.getElementById('btn-lock-exit').onclick = async () => {
-    menu.classList.add('hidden');
-    let note = '';
-    try {
-      const pending = await IDB.getPendingOrders();
-      if (pending.length) note = `\n\n${pending.length} sale(s) made offline have not synced yet. They stay on this device and sync after you sign in again.`;
-    } catch (e) { /* ignore */ }
-    if (!(await UI.confirm(`Exit to the main sign-in screen? This signs out of this device.${note}`, { okLabel: 'Exit' }))) return;
-    await Auth.signOut();   // clears the lock and reloads into the sign-in screen
-  };
 }
 
 async function verifyPinCode() {
@@ -139,6 +138,7 @@ async function verifyPinCode() {
   try {
     await Auth.unlockWithPin(shop.id, pin);     // online: server check; offline: this device's saved PINs
     localStorage.removeItem(LOCK_FLAG);
+    sessionStorage.setItem(UNLOCKED_FLAG, '1');
     window.location.reload();                   // start fresh as this person (the cover hides the reload)
   } catch (err) {
     resetPinEntry();
@@ -159,6 +159,7 @@ async function lockTerminal() {
 
   // show the dial pad straight away; nothing else flashes
   localStorage.setItem(LOCK_FLAG, '1');
+  sessionStorage.removeItem(UNLOCKED_FLAG);
   document.getElementById('side-drawer')?.classList.remove('active');
   document.getElementById('drawer-backdrop')?.classList.remove('active');
   showPinLock();
@@ -1678,9 +1679,18 @@ function bindAuthFlows() {
       try {
         await Auth.signIn(email, pwd);
         localStorage.setItem('qs_pos_last_email', email);
-        localStorage.removeItem(LOCK_FLAG);
         document.getElementById('login-password').value = '';
-        bootTerminal();
+        const shop = Auth.currentShop;
+        if (shop?.id) localStorage.setItem('qs_pos_shop', JSON.stringify({ id: shop.id, name: shop.name || '' }));
+        if (getStoredShop()?.id) {
+          // setup done: the login is kept on this device and the terminal locks; people continue with their PIN
+          localStorage.setItem(LOCK_FLAG, '1');
+          sessionStorage.removeItem(UNLOCKED_FLAG);
+          showPinLock();
+        } else {
+          localStorage.removeItem(LOCK_FLAG);
+          bootTerminal();
+        }
       } catch (err) {
         UI.alert(err.message || 'Sign-in failed.');
       } finally {

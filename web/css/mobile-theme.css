@@ -1,4 +1,7 @@
 :root {
+  /* space taken by the Android status/navigation bar when the app is drawn underneath it (0 on a normal screen) */
+  --sat: max(var(--qs-sat, 0px), env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --sab: max(var(--qs-sab, 0px), env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
   --primary-teal: #0d9488;
   --primary-teal-dark: #0f766e;
   --primary-teal-deep: #115e59;

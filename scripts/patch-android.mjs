@@ -78,4 +78,63 @@ const whiteSplash = path.join(root, 'native', 'res', 'splash', 'splash.png');
   }
 })(res);
 
+// ---- MainActivity: tells the page how much of it sits under the status / navigation bar ----
+const javaDir = path.join(app, 'src', 'main', 'java', ...cfg.appId.split('.'));
+if (!fs.existsSync(path.join(javaDir, 'MainActivity.java'))) die(`MainActivity.java not found in ${javaDir}`);
+fs.writeFileSync(path.join(javaDir, 'MainActivity.java'), `package ${cfg.appId};
+
+import android.os.Bundle;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+  private volatile float topDp = 0f;
+  private volatile float bottomDp = 0f;
+  private boolean hooked = false;
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    hook();
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    hook();
+  }
+
+  private int barPx(String name) {
+    int id = getResources().getIdentifier(name, "dimen", "android");
+    return id > 0 ? getResources().getDimensionPixelSize(id) : 0;
+  }
+
+  private void measure(WebView wv) {
+    int[] loc = new int[2];
+    wv.getLocationInWindow(loc);
+    View decor = getWindow().getDecorView();
+    float d = getResources().getDisplayMetrics().density;
+    int topOverlap = Math.max(0, barPx("status_bar_height") - loc[1]);
+    int navTop = decor.getHeight() - barPx("navigation_bar_height");
+    int bottomOverlap = Math.max(0, Math.min(barPx("navigation_bar_height"), (loc[1] + wv.getHeight()) - navTop));
+    topDp = topOverlap / d;
+    bottomDp = bottomOverlap / d;
+  }
+
+  private void hook() {
+    if (hooked || getBridge() == null || getBridge().getWebView() == null) return;
+    final WebView wv = getBridge().getWebView();
+    hooked = true;
+    wv.addJavascriptInterface(new Object() {
+      @JavascriptInterface public float top() { return topDp; }
+      @JavascriptInterface public float bottom() { return bottomDp; }
+    }, "QSInsets");
+    wv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> measure(wv));
+    wv.post(() -> measure(wv));
+  }
+}
+`);
+
 console.log(`[patch-android] ${cfg.appId}  v${versionName} (code ${versionCode})  targetSdk ${cfg.targetSdk}`);
