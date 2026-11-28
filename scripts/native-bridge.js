@@ -84,6 +84,16 @@
     try { Object.defineProperty(navigator, 'canShare', { value: nativeCanShare, configurable: true, writable: true }); } catch (e) { navigator.canShare = nativeCanShare; }
   }
 
+  /* Hardware back button: the app decides (close menu / go to POS); otherwise leave the app. */
+  var AppPlugin = plugin('App');
+  if (AppPlugin && AppPlugin.addListener) {
+    AppPlugin.addListener('backButton', function () {
+      var handled = false;
+      try { handled = !!(window.QS_onBack && window.QS_onBack()); } catch (e) {}
+      if (!handled) { try { AppPlugin.exitApp(); } catch (e) {} }
+    });
+  }
+
   /* External links (e.g. back office) open in an in-app browser tab */
   if (Browser) {
     var origOpen = window.open ? window.open.bind(window) : null;
