@@ -231,7 +231,7 @@
 /* 3-Dot Overflow Menu */
 .overflow-menu-popup {
   position: absolute;
-  top: 52px;
+  top: calc(52px + var(--sat, 0px));
   right: 12px;
   background: #ffffff;
   border-radius: 6px;
@@ -332,13 +332,13 @@
 .drawer-header {
   background: var(--primary-teal-dark);
   color: #ffffff;
-  padding: 24px 20px 16px;
+  padding: calc(24px + var(--sat, 0px)) 20px 16px;
   position: relative;
 }
 
 .drawer-lock-btn {
   position: absolute;
-  top: 12px;
+  top: calc(12px + var(--sat, 0px));
   right: 12px;
   width: 44px;
   height: 44px;
@@ -406,6 +406,7 @@
   font-size: 0.75rem;
   color: var(--text-muted);
   border-top: 1px solid var(--border-line);
+  padding-bottom: calc(16px + var(--sab, 0px));
 }
 
 /* Security PIN Overlay & Keypad Buttons */
@@ -485,7 +486,7 @@
 
 /* ---- Past receipts + receipt view ---- */
 .sales-title-btn { display: flex; align-items: center; gap: 2px; background: none; border: 0; color: #fff; font-size: 1.1rem; font-weight: 600; padding: 8px 6px; }
-.pop-menu { position: absolute; z-index: 400; min-width: 190px; background: #fff; border-radius: 4px; box-shadow: 0 4px 16px rgba(0,0,0,.28); padding: 6px 0; }
+.pop-menu { margin-top: var(--sat, 0px); position: absolute; z-index: 400; min-width: 190px; background: #fff; border-radius: 4px; box-shadow: 0 4px 16px rgba(0,0,0,.28); padding: 6px 0; }
 .pop-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 15px 20px; font-size: 1.05rem; color: #1f2937; }
 .pop-menu button:active { background: #f1f5f9; }
 .rc-search { display: flex; align-items: center; padding: 0 16px; height: 56px; border-bottom: 1.5px solid #d1d5db; background: #fff; color: #6b7280; }
