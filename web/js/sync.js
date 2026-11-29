@@ -29,10 +29,11 @@ export const SyncEngine = {
 
   getActiveShopId() {
     try {
-      const profile = JSON.parse(localStorage.getItem(CONFIG.STORAGE_KEYS.AUTH_PROFILE) || '{}');
-      if (profile && profile.shop_id) return profile.shop_id;
+      // the store THIS device works on comes first: an employee can work in several stores
       const directShop = localStorage.getItem(CONFIG.STORAGE_KEYS.ACTIVE_SHOP);
       if (directShop) return directShop;
+      const profile = JSON.parse(localStorage.getItem(CONFIG.STORAGE_KEYS.AUTH_PROFILE) || '{}');
+      if (profile && profile.shop_id) return profile.shop_id;
     } catch {
       // Fall through
     }

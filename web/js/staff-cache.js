@@ -95,18 +95,32 @@ export const StaffCache = {
     if (changed) save(map);
   },
 
-  // best effort, online only: drop people who were deactivated and refresh names/roles
+  // best effort, online only: drop people who were deactivated or who no longer work in this store,
+  // and refresh names/roles. Someone works in this store when it is their main store, one of the stores they
+  // were given, or they work in all stores / are a company-wide administrator.
   async revalidate(supabase, shopId) {
     const map = load();
     const ids = Object.keys(map).filter((id) => map[id].shop_id === shopId);
     if (!ids.length) return;
-    const { data, error } = await supabase.from('profiles').select('id, full_name, role, is_active, shop_id').in('id', ids);
+    const { data, error } = await supabase.from('profiles').select('id, full_name, role, is_active, shop_id, all_shops').in('id', ids);
     if (error || !data) return;
+
+    // the stores each person was given (empty when the table is not installed yet or offline)
+    const given = new Map();
+    try {
+      const r = await supabase.from('employee_shops').select('user_id, shop_id').in('user_id', ids);
+      (r.data || []).forEach((row) => {
+        if (!given.has(row.user_id)) given.set(row.user_id, new Set());
+        given.get(row.user_id).add(row.shop_id);
+      });
+    } catch (e) { /* ignore */ }
+
     let changed = false;
     data.forEach((p) => {
       const e = map[p.id];
       if (!e) return;
-      if (p.is_active === false || (p.shop_id && p.shop_id !== shopId)) { delete map[p.id]; changed = true; return; }
+      const worksHere = !p.shop_id || p.all_shops === true || p.shop_id === shopId || (given.get(p.id)?.has(shopId) ?? false);
+      if (p.is_active === false || !worksHere) { delete map[p.id]; changed = true; return; }
       if (e.profile.full_name !== p.full_name || e.profile.role !== p.role) {
         e.profile = { ...e.profile, full_name: p.full_name, role: p.role };
         changed = true;

@@ -49,27 +49,43 @@ export const Auth = {
           .eq('id', this.currentUser.id)
           .maybeSingle();
 
-        // Company-wide administrators have no store on their profile: they work on the store THIS device belongs to
-        // (the one chosen at first setup). Their profile is never changed; this only fills the in-memory copy.
+        // Which store does this device work on?
+        //  - company-wide people (administrators, employees with "all shops") can use any store of the company
+        //  - employees given several stores can use those stores
+        //  - everyone else uses the one store on their profile
+        // The device keeps the store chosen at first setup, so the lock screen, the catalog and the sales always
+        // belong to ONE store. Their profile is never changed; this only fills the in-memory copy.
         this.shopChoices = null;
-        if (profile && profile.is_active !== false && profile.organization_id && !profile.shops
-            && ['admin', 'owner'].includes(String(profile.role))) {
-          let list = [];
-          try {
-            const r = await supabase.from('shops').select('*').eq('organization_id', profile.organization_id).order('name');
-            list = r.data || [];
-          } catch (e) { /* offline: handled below */ }
-          let wanted = null;
-          try { wanted = JSON.parse(localStorage.getItem('qs_pos_shop') || 'null')?.id || null; } catch (e) { /* ignore */ }
-          wanted = wanted || localStorage.getItem(CONFIG.STORAGE_KEYS.ACTIVE_SHOP);
-          const shop = list.find((s) => s.id === wanted) || (list.length === 1 ? list[0] : null);
-          if (shop) {
-            profile.shops = shop;
-            profile.shop_id = shop.id;
-          } else if (list.length > 1) {
-            this.shopChoices = list;
-            this.lastRejection = 'Choose the store this device belongs to.';
-            return null;                    // the sign-in screen asks which store, then syncs again
+        if (profile && profile.is_active !== false && profile.organization_id) {
+          const wide = ['admin', 'owner'].includes(String(profile.role)) || profile.all_shops === true;
+          let allowedIds = null;                       // null = every store of the company
+          if (!wide) {
+            allowedIds = [];
+            try {
+              const r = await supabase.from('employee_shops').select('shop_id').eq('user_id', profile.id);
+              allowedIds = (r.data || []).map((x) => x.shop_id);
+            } catch (e) { /* offline or not installed: only the main store */ }
+            if (profile.shop_id && !allowedIds.includes(profile.shop_id)) allowedIds.push(profile.shop_id);
+          }
+          if (wide || allowedIds.length > 1 || !profile.shops) {
+            let list = [];
+            try {
+              const r = await supabase.from('shops').select('*').eq('organization_id', profile.organization_id).order('name');
+              list = r.data || [];
+            } catch (e) { /* offline: handled below */ }
+            if (allowedIds) list = list.filter((s) => allowedIds.includes(s.id));
+            let wanted = null;
+            try { wanted = JSON.parse(localStorage.getItem('qs_pos_shop') || 'null')?.id || null; } catch (e) { /* ignore */ }
+            wanted = wanted || localStorage.getItem(CONFIG.STORAGE_KEYS.ACTIVE_SHOP);
+            const shop = list.find((s) => s.id === wanted) || (list.length === 1 ? list[0] : null);
+            if (shop) {
+              profile.shops = shop;
+              profile.shop_id = shop.id;
+            } else if (list.length > 1) {
+              this.shopChoices = list;
+              this.lastRejection = 'Choose the store this device belongs to.';
+              return null;                    // the sign-in screen asks which store, then syncs again
+            }
           }
         }
 
