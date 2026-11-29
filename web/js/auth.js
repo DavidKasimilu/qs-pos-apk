@@ -45,7 +45,7 @@ export const Auth = {
         // Fetch user profile and assigned shop (row-level security returns ONLY this user's own company)
         const { data: profile } = await supabase
           .from('profiles')
-          .select('*, shops(*)')
+          .select('*, shops!shop_id(*)')   // explicit: employee_shops would otherwise make profiles->shops ambiguous
           .eq('id', this.currentUser.id)
           .maybeSingle();
 
