@@ -12,6 +12,10 @@ import { Checkout } from './checkout.js';
 import { openShareDialog } from './share.js';
 import { UI } from './ui.js';
 import { StaffCache } from './staff-cache.js';
+import { Terminal } from './terminal.js';
+import { Scanner } from './scanner.js';
+import { CatalogUI } from './catalog-ui.js';
+import { SettingsUI } from './settings-ui.js';
 
 let pendingEmail = '';
 let currentCustomizingProduct = null;
@@ -167,7 +171,12 @@ window.QS_onBack = function () {
   }
   const open = document.querySelector('.pop-menu:not(.hidden), .overflow-menu-popup:not(.hidden)');
   if (open) { open.classList.add('hidden'); return true; }
+  const dialogOpen = document.querySelector('.qs-dialog-backdrop');                       // info / choice dialogs
+  if (dialogOpen) { dialogOpen.click(); return true; }                                  // choice / info dialogs close; alerts wait for OK
+  const subs = [...document.querySelectorAll('.qs-sub-screen:not(.hidden)')];             // product / category pages
+  if (subs.length) { subs[subs.length - 1].querySelector('[data-sub-back]')?.click(); return true; }
   const view = Router.current;
+  if (view === 'settings' && SettingsUI.back()) return true;                              // settings sub pages
   if (['sales', 'products', 'inventory', 'settings'].includes(view)) {   // sub screens -> back to the POS
     Router.navigate('pos', false);
     return true;
@@ -369,6 +378,25 @@ function bindNavigationEvents() {
   }
 }
 
+// Drawer header: who is signed in, the name of this POS device and the shop; footer: POS key and app version
+function paintDrawer() {
+  const roleName = String(Auth.currentProfile?.role || 'cashier');
+  const firstName = String(Auth.currentProfile?.full_name || '').trim().split(/\s+/)[0];
+  const t = Terminal.get();
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('drawer-user-role', firstName || roleName);
+  set('drawer-device-id', t ? t.name : 'POS (not registered)');
+  set('drawer-shop-name', Auth.currentShop?.name || 'QuickSell Terminal');
+  set('lbl-app-serial', `${t?.pos_key || 'Not registered'} | V. ${CONFIG.APP_VERSION}`);
+}
+
+// "Use camera to scan barcode" (Settings > Software customization) shows a camera button in the item search
+function applyScanButton() {
+  const on = Prefs.get().cameraScan === 'on';
+  document.getElementById('btn-pos-scan')?.classList.toggle('hidden', !on);
+  if (on) document.getElementById('search-input-wrap')?.classList.remove('hidden');
+}
+
 function bootTerminal() {
   const shop = Auth.currentShop;
   // this device now knows its store, so the lock screen can sign cashiers and staff in with their PIN
@@ -380,18 +408,9 @@ function bootTerminal() {
   loadSettingsControls();
   Device.applyWakeLock();
 
-  const roleEl = document.getElementById('drawer-user-role');
-  const roleName = String(Auth.currentProfile?.role || 'cashier');
-  const firstName = String(Auth.currentProfile?.full_name || '').trim().split(/\s+/)[0];
-  if (roleEl) roleEl.textContent = firstName || roleName.toUpperCase();
-  const devEl = document.getElementById('drawer-device-id');
-  if (devEl) {
-    if (!devEl.dataset.base) devEl.dataset.base = devEl.textContent.trim();
-    devEl.textContent = `${roleName.charAt(0).toUpperCase()}${roleName.slice(1).toLowerCase()} \u00b7 ${devEl.dataset.base}`;
-  }
-
-  const shopEl = document.getElementById('drawer-shop-name');
-  if (shopEl) shopEl.textContent = shop?.name || 'QuickSell Terminal';
+  paintDrawer();
+  Terminal.startHeartbeat();
+  applyScanButton();
 
   Router.navigate('pos');
   loadCatalogData();
@@ -425,13 +444,14 @@ async function loadCatalogData() {
       categoriesList.map((c) => `<option value="${c.id}">${c.name}</option>`).join('');
   }
 
-  renderProductRows(productsList);
+  renderProductRows(productsList.filter((p) => p.is_active !== false));
   populateInventoryDropdowns();
 }
 
 function renderProductRows(items) {
   const container = document.getElementById('pos-items-container');
   if (!container) return;
+  container.classList.toggle('grid', Prefs.get().homeLayout === 'grid');
 
   if (!items || !items.length) {
     container.innerHTML = `
@@ -446,29 +466,24 @@ function renderProductRows(items) {
   }
 
   container.innerHTML = items.map((item) => {
-    const rawPrice = item.retail_price ?? item.price ?? 0;
-    const price = fmtMoney(rawPrice);
-    const stock = item.stock_quantity ?? item.stock ?? null;
-    const initials = (item.name || 'QS').slice(0, 2).toUpperCase();
-
-    const mediaHtml = item.image_url 
-      ? `<img src="${item.image_url}" alt="${item.name}" class="product-row-image" onerror="this.outerHTML='<div class=\\'product-row-circle\\'>${initials}</div>'" />`
-      : `<div class="product-row-circle">${initials}</div>`;
+    const price = fmtMoney(item.retail_price ?? item.price ?? 0);
+    const stock = item.track_inventory === false ? null : (item.stock_quantity ?? item.stock ?? null);
+    const media = item.image_url
+      ? `<img src="${escHtml(item.image_url)}" alt="" class="m-circle" onerror="this.outerHTML='<span class=&quot;m-circle&quot;><i data-lucide=&quot;image&quot;></i></span>'" />`
+      : '<span class="m-circle"><i data-lucide="image"></i></span>';
 
     return `
-      <div class="product-list-row" data-id="${item.id}">
+      <div class="product-list-row" data-id="${escHtml(item.id)}">
         <div class="product-row-left">
-          ${mediaHtml}
-          <div>
-            <div style="font-weight:700; font-size:0.95rem; color:var(--text-main);">${item.name || 'Unnamed Item'}</div>
-            <div style="font-size:0.75rem; color:var(--text-muted);">
-              ${stock !== null ? `${stock} In Stock` : (item.sku ? `SKU: ${item.sku}` : 'Standard Item')}
-            </div>
+          ${media}
+          <div class="m-ptext">
+            <div class="m-pname">${escHtml(item.name || 'Unnamed Item')}</div>
+            <div class="m-psub">${stock !== null ? `${escHtml(stock)} In Stock` : ''}</div>
           </div>
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-weight:700; font-size:0.95rem; color:var(--primary-teal-dark);">${price}</span>
-          <i data-lucide="info" style="width:18px; height:18px; color:var(--text-muted);"></i>
+        <div class="m-pright">
+          <span class="m-pprice">${price}</span>
+          <button type="button" class="m-info-btn" data-info="${escHtml(item.id)}" aria-label="Product information"><i data-lucide="info"></i></button>
         </div>
       </div>
     `;
@@ -480,6 +495,13 @@ function renderProductRows(items) {
     row.onclick = () => {
       const found = items.find((p) => p.id === row.dataset.id);
       if (found) openItemCustomizer(found);
+    };
+  });
+  container.querySelectorAll('[data-info]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const found = items.find((p) => p.id === btn.dataset.info);
+      if (found) CatalogUI.openProductInfo(found);
     };
   });
 }
@@ -690,231 +712,25 @@ function bindDrawerModules() {
         Router.navigate('inventory');
         populateInventoryDropdowns();
       }
-      else if (target === 'settings') { Router.navigate('settings'); Currency.applyLabels(); loadSettingsControls(); }
+      else if (target === 'settings') { Router.navigate('settings'); Currency.applyLabels(); SettingsUI.open(); }
     };
   });
 
   bindReceiptScreens();
   document.getElementById('btn-save-cash-action')?.addEventListener('click', saveCashAction);
-  bindTabSwitching('data-prod-tab', 'tab-prod-');
   bindTabSwitching('data-inv-tab', 'tab-inv-');
-  bindTabSwitching('data-settings-tab', 'tab-settings-');
 
-  // Multi-Select Overflow Toggle in Catalog Top AppBar
-  const catalogOverflow = document.getElementById('catalog-overflow-popup');
-  const btnCatalogOverflow = document.getElementById('btn-catalog-overflow');
-  if (btnCatalogOverflow && catalogOverflow) {
-    btnCatalogOverflow.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      catalogOverflow.classList.toggle('hidden');
-      if (window.lucide) window.lucide.createIcons({ root: catalogOverflow });
-    };
+  // Products section (products, categories, add / edit pages, product info) and Settings screens
+  CatalogUI.init({
+    IDB, supabase, Auth, UI, fmtMoney,
+    isStaff: isStaffRole,
+    uploadImage: uploadProductImage,
+    reload: async () => { await loadCatalogData(); await CatalogUI.renderLists(); },
+  });
+  SettingsUI.init({});
 
-    window.addEventListener('click', (e) => {
-      if (!catalogOverflow.classList.contains('hidden') && !catalogOverflow.contains(e.target) && e.target !== btnCatalogOverflow) {
-        catalogOverflow.classList.add('hidden');
-      }
-    });
-  }
-
-  const optMultiSelect = document.getElementById('opt-toggle-multi-select');
-  if (optMultiSelect) {
-    optMultiSelect.onclick = (e) => {
-      e.preventDefault();
-      catalogOverflow.classList.add('hidden');
-      isMultiSelectMode = !isMultiSelectMode;
-      selectedBatchIds.clear();
-      document.getElementById('catalog-batch-bar').classList.toggle('hidden', !isMultiSelectMode);
-      loadProductCatalogManagement();
-    };
-  }
-
-  const btnBatchCancel = document.getElementById('btn-batch-cancel');
-  if (btnBatchCancel) {
-    btnBatchCancel.onclick = () => {
-      isMultiSelectMode = false;
-      selectedBatchIds.clear();
-      document.getElementById('catalog-batch-bar').classList.add('hidden');
-      loadProductCatalogManagement();
-    };
-  }
-
-  const btnBatchDelete = document.getElementById('btn-batch-delete-confirm');
-  if (btnBatchDelete) {
-    btnBatchDelete.onclick = async () => {
-      if (!selectedBatchIds.size) return UI.alert('No items selected.');
-      if (await UI.confirm(`Are you sure you want to delete ${selectedBatchIds.size} selected item(s)?`)) {
-        for (const id of selectedBatchIds) {
-          try {
-            if (navigator.onLine && supabase) {
-              await supabase.from('products').delete().eq('id', id);
-            } else {
-              await IDB.queueOutbox('DELETE_PRODUCT', { id });
-            }
-          } catch (e) {
-            await IDB.queueOutbox('DELETE_PRODUCT', { id });
-          }
-          await IDB.removeProduct(id);
-        }
-        UI.alert('Selected items deleted.');
-        selectedBatchIds.clear();
-        isMultiSelectMode = false;
-        document.getElementById('catalog-batch-bar').classList.add('hidden');
-        await loadCatalogData();
-        loadProductCatalogManagement();
-      }
-    };
-  }
-
-  // Add / Edit Product Form Modal Trigger
-  const modalAddProd = document.getElementById('modal-add-product');
-  document.getElementById('btn-add-product-trigger').onclick = () => {
-    document.getElementById('prod-edit-id').value = '';
-    document.getElementById('lbl-modal-product-title').textContent = 'Add Product';
-    document.getElementById('prod-name').value = '';
-    document.getElementById('prod-retail-price').value = '';
-    document.getElementById('prod-cost-price').value = '';
-    document.getElementById('prod-sku').value = '';
-    document.getElementById('prod-initial-stock').value = '0';
-    document.getElementById('prod-existing-image-url').value = '';
-    document.getElementById('img-preview-thumb').classList.add('hidden');
-    document.getElementById('img-preview-placeholder').classList.remove('hidden');
-
-    const sel = document.getElementById('prod-category-select');
-    sel.innerHTML = `<option value="">No Category</option>` + categoriesList.map((c) => `<option value="${c.id}">${c.name}</option>`).join('');
-    modalAddProd.classList.remove('hidden');
-    if (window.lucide) window.lucide.createIcons({ root: modalAddProd });
-  };
-
-  document.getElementById('btn-close-add-product').onclick = () => modalAddProd.classList.add('hidden');
-
-  document.getElementById('btn-save-new-product').onclick = async (e) => {
-    e.preventDefault();
-    const editId = document.getElementById('prod-edit-id').value;
-    const name = document.getElementById('prod-name').value.trim();
-    const price = parseFloat(document.getElementById('prod-retail-price').value) || 0;
-    if (!name || price <= 0) return UI.alert('Valid product name and price required.');
-
-    const nowIso = new Date().toISOString();
-    const prodId = editId || crypto.randomUUID();
-
-    // Upload product image if selected
-    const fileInput = document.getElementById('file-prod-image');
-    let imageUrl = document.getElementById('prod-existing-image-url').value || null;
-    if (fileInput && fileInput.files && fileInput.files[0]) {
-      const uploadedUrl = await uploadProductImage(fileInput.files[0], prodId);
-      if (uploadedUrl) imageUrl = uploadedUrl;
-    }
-
-    const prodObj = {
-      id: prodId,
-      shop_id: Auth.currentShop?.id,
-      name: name,
-      category_id: document.getElementById('prod-category-select').value || null,
-      retail_price: price,
-      cost_price: parseFloat(document.getElementById('prod-cost-price').value) || 0,
-      sku: document.getElementById('prod-sku').value.trim() || null,
-      stock_quantity: parseFloat(document.getElementById('prod-initial-stock').value) || 0,
-      image_url: imageUrl,
-      is_active: true,
-      updated_at: nowIso
-    };
-
-    if (!editId) prodObj.created_at = nowIso;
-
-    try {
-      if (navigator.onLine && supabase) {
-        await supabase.from('products').upsert([prodObj]);
-        await supabase.from('inventory').upsert([{
-          shop_id: prodObj.shop_id,
-          product_id: prodObj.id,
-          quantity_on_hand: prodObj.stock_quantity,
-          min_stock_level: 5.00,
-          updated_at: nowIso
-        }], { onConflict: 'product_id' });
-      } else {
-        await IDB.queueOutbox(editId ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT', prodObj);
-      }
-    } catch (err) {
-      await IDB.queueOutbox(editId ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT', prodObj);
-    }
-
-    await IDB.putItem('cached_catalog', prodObj);
-    UI.alert(editId ? 'Product updated successfully!' : 'Product added successfully!');
-    modalAddProd.classList.add('hidden');
-    await loadCatalogData();
-    loadProductCatalogManagement();
-  };
-
-  // Category Creation / Prompt
-  document.getElementById('btn-add-category-trigger').onclick = async () => {
-    const catName = prompt('Enter New Category Name:');
-    if (!catName || !catName.trim()) return;
-
-    const newCat = {
-      id: crypto.randomUUID(),
-      shop_id: Auth.currentShop?.id,
-      name: catName.trim(),
-      created_at: new Date().toISOString()
-    };
-
-    try {
-      if (navigator.onLine && supabase) {
-        await supabase.from('categories').insert([newCat]);
-      } else {
-        await IDB.queueOutbox('CREATE_CATEGORY', newCat);
-      }
-    } catch (e) {
-      await IDB.queueOutbox('CREATE_CATEGORY', newCat);
-    }
-
-    await IDB.putItem('cached_categories', newCat);
-    UI.alert('Category created!');
-    await loadCatalogData();
-    loadProductCatalogManagement();
-  };
-
-  // Settings & Security PIN Handlers
-  document.getElementById('btn-save-software-settings').onclick = async () => {
-    const btn = document.getElementById('btn-save-software-settings');
-    const cur = document.getElementById('set-currency').value;
-    Prefs.set({
-      wakelock: document.getElementById('set-wakelock').value,
-      haptics: document.getElementById('set-haptics').value,
-    });
-    Device.applyWakeLock();
-    Device.tap();
-    btn.disabled = true;
-    try {
-      if (cur !== Currency.code) {
-        if (!await UI.confirm(`Change the store currency to ${cur}?\n\nExisting prices and past receipts keep their numbers; only the currency label changes. Update your prices if they were set in a different currency.`)) {
-          Currency.applyLabels();
-          return;
-        }
-        await Currency.set(cur);   // saves on the shop, then 'currency-changed' refreshes the screens
-      }
-      UI.alert(`Preferences saved. Currency: ${Currency.code}`);
-    } catch (err) {
-      Currency.applyLabels();
-      UI.alert(err.message || String(err));
-    } finally {
-      btn.disabled = false;
-    }
-  };
-
-  document.getElementById('btn-save-printer-settings').onclick = () => {
-    Prefs.set({
-      printerType: 'system',
-      paperWidth: document.getElementById('set-paper-width').value,
-      autoPrint: document.getElementById('set-auto-print').value,
-    });
-    UI.alert('Printer settings saved.');
-  };
-  document.getElementById('btn-test-print').onclick = () => {
-    Prefs.set({ paperWidth: document.getElementById('set-paper-width').value });
-    printTestReceipt();
-  };
+  window.addEventListener('qs:terminal-updated', paintDrawer);
+  window.addEventListener('qs:prefs-changed', () => { applyScanButton(); loadCatalogData(); });
 
   window.addEventListener('currency-changed', () => {
     Currency.applyLabels();
@@ -924,52 +740,6 @@ function bindDrawerModules() {
     loadPastReceipts();
     refreshCashTab();
   });
-
-  // Catalog search (products tab or categories tab, whichever is open)
-  const catSearchBtn = document.getElementById('btn-catalog-search');
-  const catSearchWrap = document.getElementById('catalog-search-wrap');
-  const catSearchInput = document.getElementById('inp-catalog-search');
-  if (catSearchBtn && catSearchWrap && catSearchInput) {
-    const syncPlaceholder = () => {
-      const onCats = !document.getElementById('tab-prod-categories').classList.contains('hidden');
-      catSearchInput.placeholder = onCats ? 'Search categories...' : 'Search products by name, SKU or barcode...';
-    };
-    catSearchBtn.onclick = (e) => {
-      e.preventDefault();
-      const opening = catSearchWrap.classList.contains('hidden');
-      catSearchWrap.classList.toggle('hidden');
-      if (opening) { syncPlaceholder(); catSearchInput.focus(); }
-      else { catSearchInput.value = ''; catalogSearchQuery = ''; loadProductCatalogManagement(); }
-    };
-    catSearchInput.oninput = () => {
-      catalogSearchQuery = catSearchInput.value.trim().toLowerCase();
-      loadProductCatalogManagement();
-    };
-    document.querySelectorAll('[data-prod-tab]').forEach((b) => b.addEventListener('click', syncPlaceholder));
-  }
-
-  document.getElementById('btn-save-pin-settings').onclick = async () => {
-    const isEnabled = document.getElementById('set-pin-enabled').value === 'enabled';
-    const pinCode = document.getElementById('set-pin-code').value.trim();
-    const role = String(Auth.currentProfile?.role || '').toLowerCase();
-
-    if (!['cashier', 'staff'].includes(role)) {
-      return UI.alert('PIN sign-in is for cashiers and staff. Administrators and managers sign in with their password.');
-    }
-    if (!navigator.onLine) return UI.alert('Connect to the internet to change your sign-in PIN.');
-
-    if (isEnabled) {
-      if (!/^\d{4}$/.test(pinCode)) return UI.alert('The PIN must be exactly 4 digits.');
-      const { error: pinErr } = await supabase.rpc('set_my_pin', { p_pin: pinCode });
-      if (pinErr) return UI.alert(pinErr.message);
-      document.getElementById('set-pin-code').value = '';
-      UI.alert('Sign-in PIN saved. You can now sign in with your email and this PIN.');
-    } else {
-      const { error: clearErr } = await supabase.rpc('clear_my_pin');
-      if (clearErr) return UI.alert(clearErr.message);
-      UI.alert('Sign-in PIN removed. Use your password to sign in.');
-    }
-  };
 }
 
 function bindTabSwitching(dataAttr, prefix) {
@@ -1263,176 +1033,7 @@ async function saveCashAction() {
 }
 
 async function loadProductCatalogManagement() {
-  const pList = document.getElementById('products-catalog-list');
-  const cList = document.getElementById('categories-catalog-list');
-
-  const products = await IDB.getCatalog();
-  const categories = await IDB.getCategories();
-
-  const q = catalogSearchQuery;
-  const catName = new Map(categories.map((c) => [c.id, String(c.name || '').toLowerCase()]));
-  const shownProducts = !q ? products : products.filter((p) =>
-    [p.name, p.sku, p.barcode, catName.get(p.category_id)].some((v) => String(v || '').toLowerCase().includes(q)));
-  const shownCategories = !q ? categories : categories.filter((c) => String(c.name || '').toLowerCase().includes(q));
-
-  pList.innerHTML = (q && !shownProducts.length) ? '<p style="padding:24px; text-align:center; color:var(--text-muted);">No products match your search.</p>' : shownProducts.map((p) => {
-    const isChecked = selectedBatchIds.has(p.id) ? 'checked' : '';
-    const checkboxHtml = isMultiSelectMode 
-      ? `<input type="checkbox" class="batch-checkbox" data-id="${p.id}" ${isChecked} />` 
-      : '';
-
-    return `
-      <div class="product-list-row" style="padding:12px 16px;">
-        <div style="display:flex; align-items:center;">
-          ${checkboxHtml}
-          <div>
-            <strong>${p.name}</strong>
-            <div style="font-size:0.75rem; color:var(--text-muted);">Stock: ${p.stock_quantity ?? 0} | ${fmtMoney(p.retail_price)} ${escHtml(Currency.code)}</div>
-          </div>
-        </div>
-        <div class="item-row-actions">
-          <button type="button" class="icon-touch-btn btn-edit-product" data-id="${p.id}" aria-label="Edit Product">
-            <i data-lucide="edit-3" style="width:16px; height:16px; color:var(--primary-teal);"></i>
-          </button>
-          <button type="button" class="icon-touch-btn btn-del-product" data-id="${p.id}" aria-label="Delete Product">
-            <i data-lucide="trash-2" style="width:16px; height:16px; color:var(--danger-red);"></i>
-          </button>
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  cList.innerHTML = (q && !shownCategories.length) ? '<p style="padding:16px; text-align:center; color:var(--text-muted);">No categories match your search.</p>' : shownCategories.map((c) => `
-    <div style="padding:12px; border-bottom:1px solid #e2e8f0; font-weight:600; display:flex; justify-content:space-between; align-items:center;">
-      <span>${c.name}</span>
-      <div class="item-row-actions">
-        <button type="button" class="icon-touch-btn btn-edit-category" data-id="${c.id}" aria-label="Edit Category">
-          <i data-lucide="edit-3" style="width:16px; height:16px; color:var(--primary-teal);"></i>
-        </button>
-        <button type="button" class="icon-touch-btn btn-del-category" data-id="${c.id}" aria-label="Delete Category">
-          <i data-lucide="trash-2" style="width:16px; height:16px; color:var(--danger-red);"></i>
-        </button>
-      </div>
-    </div>
-  `).join('');
-
-  if (window.lucide) window.lucide.createIcons({ root: pList });
-  if (window.lucide) window.lucide.createIcons({ root: cList });
-
-  // Bind batch checkboxes
-  pList.querySelectorAll('.batch-checkbox').forEach((cb) => {
-    cb.onchange = () => {
-      if (cb.checked) selectedBatchIds.add(cb.dataset.id);
-      else selectedBatchIds.delete(cb.dataset.id);
-      const countLbl = document.getElementById('lbl-batch-count');
-      if (countLbl) countLbl.textContent = `${selectedBatchIds.size} Selected`;
-    };
-  });
-
-  // Edit Product
-  pList.querySelectorAll('.btn-edit-product').forEach((btn) => {
-    btn.onclick = () => {
-      const p = products.find((item) => item.id === btn.dataset.id);
-      if (!p) return;
-      document.getElementById('prod-edit-id').value = p.id;
-      document.getElementById('lbl-modal-product-title').textContent = 'Edit Product';
-      document.getElementById('prod-name').value = p.name || '';
-      document.getElementById('prod-retail-price').value = p.retail_price ?? p.price ?? 0;
-      document.getElementById('prod-cost-price').value = p.cost_price ?? 0;
-      document.getElementById('prod-sku').value = p.sku || '';
-      document.getElementById('prod-initial-stock').value = p.stock_quantity ?? 0;
-      document.getElementById('prod-existing-image-url').value = p.image_url || '';
-
-      const thumb = document.getElementById('img-preview-thumb');
-      const placeholder = document.getElementById('img-preview-placeholder');
-      if (p.image_url) {
-        thumb.src = p.image_url;
-        thumb.classList.remove('hidden');
-        if (placeholder) placeholder.classList.add('hidden');
-      } else {
-        thumb.classList.add('hidden');
-        if (placeholder) placeholder.classList.remove('hidden');
-      }
-
-      const sel = document.getElementById('prod-category-select');
-      sel.innerHTML = `<option value="">No Category</option>` + categories.map((c) => 
-        `<option value="${c.id}" ${c.id === p.category_id ? 'selected' : ''}>${c.name}</option>`
-      ).join('');
-
-      document.getElementById('modal-add-product').classList.remove('hidden');
-    };
-  });
-
-  // Delete Product
-  pList.querySelectorAll('.btn-del-product').forEach((btn) => {
-    btn.onclick = async () => {
-      const p = products.find((item) => item.id === btn.dataset.id);
-      if (!p) return;
-      if (await UI.confirm(`Delete product '${p.name}'?`)) {
-        try {
-          if (navigator.onLine && supabase) {
-            await supabase.from('products').delete().eq('id', p.id);
-          } else {
-            await IDB.queueOutbox('DELETE_PRODUCT', { id: p.id });
-          }
-        } catch (e) {
-          await IDB.queueOutbox('DELETE_PRODUCT', { id: p.id });
-        }
-        await IDB.removeProduct(p.id);
-        UI.alert('Product deleted.');
-        await loadCatalogData();
-        loadProductCatalogManagement();
-      }
-    };
-  });
-
-  // Edit Category
-  cList.querySelectorAll('.btn-edit-category').forEach((btn) => {
-    btn.onclick = async () => {
-      const c = categories.find((cat) => cat.id === btn.dataset.id);
-      if (!c) return;
-      const newName = prompt('Edit Category Name:', c.name);
-      if (!newName || !newName.trim()) return;
-
-      const updated = { ...c, name: newName.trim(), updated_at: new Date().toISOString() };
-      try {
-        if (navigator.onLine && supabase) {
-          await supabase.from('categories').upsert([updated]);
-        } else {
-          await IDB.queueOutbox('UPDATE_CATEGORY', updated);
-        }
-      } catch (e) {
-        await IDB.queueOutbox('UPDATE_CATEGORY', updated);
-      }
-      await IDB.upsertCategory(updated);
-      UI.alert('Category updated.');
-      await loadCatalogData();
-      loadProductCatalogManagement();
-    };
-  });
-
-  // Delete Category
-  cList.querySelectorAll('.btn-del-category').forEach((btn) => {
-    btn.onclick = async () => {
-      const c = categories.find((cat) => cat.id === btn.dataset.id);
-      if (!c) return;
-      if (await UI.confirm(`Delete category '${c.name}'?`)) {
-        try {
-          if (navigator.onLine && supabase) {
-            await supabase.from('categories').delete().eq('id', c.id);
-          } else {
-            await IDB.queueOutbox('DELETE_CATEGORY', { id: c.id });
-          }
-        } catch (e) {
-          await IDB.queueOutbox('DELETE_CATEGORY', { id: c.id });
-        }
-        await IDB.removeCategory(c.id);
-        UI.alert('Category deleted.');
-        await loadCatalogData();
-        loadProductCatalogManagement();
-      }
-    };
-  });
+  return CatalogUI.renderLists();
 }
 
 function populateInventoryDropdowns() {
@@ -1558,6 +1159,7 @@ function bindTerminalActions() {
       const term = searchInput.value.toLowerCase().trim();
       const cat = document.getElementById('sel-pos-category').value;
       const filtered = productsList.filter((p) => {
+        if (p.is_active === false) return false;
         const matchCat = cat === 'all' || p.category_id === cat;
         const matchText = !term || 
           (p.name && p.name.toLowerCase().includes(term)) || 
@@ -1571,6 +1173,18 @@ function bindTerminalActions() {
     searchInput.oninput = filterCatalog;
     const catSelect = document.getElementById('sel-pos-category');
     if (catSelect) catSelect.onchange = filterCatalog;
+
+    const scanBtn = document.getElementById('btn-pos-scan');
+    if (scanBtn) {
+      scanBtn.onclick = async (e) => {
+        e.preventDefault();
+        const code = await Scanner.scan();
+        if (!code) return;
+        const hit = productsList.find((p) => p.is_active !== false && (p.barcode === code || p.sku === code));
+        if (hit) { Cart.addItem(hit, 1); UI.toast(`${hit.name} added`); }
+        else { searchInput.value = code; filterCatalog(); UI.toast('No product with that barcode.'); }
+      };
+    }
   }
 
   const modalCust = document.getElementById('modal-item-customizer');
@@ -1645,6 +1259,10 @@ function bindTerminalActions() {
   if (chargeBtn) {
     chargeBtn.onclick = (e) => {
       e.preventDefault();
+      if (Terminal.isBlocked()) {
+        UI.alert('This POS was deactivated by your administrator. Ask them to activate it in the back office.');
+        return;
+      }
       if (!Shift.allowsSales()) {
         window.dispatchEvent(new CustomEvent('qs:need-shift'));
         UI.alert('Start a shift before making sales.');
@@ -1795,13 +1413,8 @@ function bindAuthFlows() {
 // Commit Sale Transaction
 // =========================================================================
 function loadSettingsControls() {
-  const p = Prefs.get();
-  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
-  set('set-wakelock', p.wakelock);
-  set('set-haptics', p.haptics);
-  set('set-printer-type', 'system');
-  set('set-paper-width', p.paperWidth);
-  set('set-auto-print', p.autoPrint);
+  SettingsUI.refresh();
+  applyScanButton();
 }
 
 // Records the sale. `payments` = [{ method, amount, ref }] (one entry, or several for a split payment).

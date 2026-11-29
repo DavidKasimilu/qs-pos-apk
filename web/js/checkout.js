@@ -217,6 +217,15 @@ function showPaid(change) {
   const o = sale.order;
   hide('screen-payment');
   hide('screen-split');
+  // Settings > Software customization > "Show receipt summary page" is off: go straight to the next sale
+  if (Prefs.get().receiptSummary === 'off') {
+    Device.success();
+    if (Prefs.get().autoPrint === 'yes') printReceipt(o, o.items, o.payments);
+    UI.toast(`Sale complete. Change ${fmt(change)}`);
+    sale = null;
+    onNewSale?.();
+    return;
+  }
   $('paid-total').textContent = fmt(o.total);
   $('paid-change').textContent = fmt(change);
   $('paid-email').value = saleEmail;

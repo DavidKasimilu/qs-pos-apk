@@ -1,6 +1,15 @@
 // Device preferences (kept on this phone): haptics, screen wake lock, printer options.
 const KEY = 'qs_pos_prefs';
-const DEFAULTS = { wakelock: 'enabled', haptics: 'enabled', printerType: 'system', paperWidth: '58', autoPrint: 'yes' };
+const DEFAULTS = {
+  wakelock: 'enabled', haptics: 'enabled', printerType: 'system', paperWidth: '58', autoPrint: 'yes',
+  homeLayout: 'list',          // list | grid
+  cartLayout: 'increase',      // increase (same item adds to its quantity) | lines (every tap is a new line)
+  orientation: 'portrait',     // portrait | landscape | auto
+  receiptSummary: 'on',        // show the "payment done" page after a sale
+  cameraScan: 'off',           // camera button in the item search
+  terminalType: 'PHONE/TAB',
+  printers: [],                // [{ id, name, model, paperWidth, printReceipts, styledHeader, autoPrint }]
+};
 
 export const Prefs = {
   get() {

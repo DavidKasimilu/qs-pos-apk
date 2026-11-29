@@ -29,6 +29,15 @@ function dialog({ title, message, buttons }) {
 }
 
 export const UI = {
+  // brief message at the bottom of the screen (does not block anything)
+  toast(message) {
+    const el = document.createElement('div');
+    el.className = 'm-toast';
+    el.textContent = String(message ?? '');
+    document.body.appendChild(el);
+    setTimeout(() => el.classList.add('show'), 10);
+    setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 250); }, 2200);
+  },
   alert(message, opts = {}) {
     return dialog({ title: opts.title, message: String(message ?? ''), buttons: [{ label: opts.okLabel || 'OK', primary: true, value: true }] });
   },

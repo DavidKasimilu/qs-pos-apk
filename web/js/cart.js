@@ -1,6 +1,7 @@
 import { supabase } from './auth.js';
 import { IDB } from './idb.js';
 import { Currency } from './currency.js';
+import { Prefs } from './prefs.js';
 
 export const Cart = {
   items: [],
@@ -40,7 +41,7 @@ export const Cart = {
 
     const lineTotal = Math.max(0, (unitPrice * qty) - discountAmount);
 
-    const existingIndex = this.items.findIndex(
+    const existingIndex = Prefs.get().cartLayout === 'lines' ? -1 : this.items.findIndex(
       (i) => i.id === product.id && i.unitPrice === unitPrice && i.remark === remark
     );
 
