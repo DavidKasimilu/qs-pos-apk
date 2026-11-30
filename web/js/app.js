@@ -16,6 +16,7 @@ import { Terminal } from './terminal.js';
 import { Scanner } from './scanner.js';
 import { CatalogUI } from './catalog-ui.js';
 import { SettingsUI } from './settings-ui.js';
+import { ShopSwitch } from './shop-switch.js';
 
 let pendingEmail = '';
 let currentCustomizingProduct = null;
@@ -415,6 +416,8 @@ function paintDrawer() {
   set('drawer-user-role', firstName || roleName);
   set('drawer-device-id', t ? t.name : 'POS (not registered)');
   set('drawer-shop-name', Auth.currentShop?.name || 'QuickSell Terminal');
+  document.getElementById('drawer-shop-btn')?.classList.toggle('multi', ShopSwitch.options().length > 1);
+  if (window.lucide) window.lucide.createIcons({ root: document.getElementById('side-drawer') });
   set('lbl-app-serial', `${t?.pos_key || 'Not registered'} | V. ${CONFIG.APP_VERSION}`);
 }
 
@@ -437,6 +440,7 @@ function bootTerminal() {
   Device.applyWakeLock();
 
   paintDrawer();
+  ShopSwitch.refreshList().then(paintDrawer);
   Terminal.startHeartbeat();
   const refreshRights = () => Auth.refreshAccessRole().then((changed) => { if (changed) applyRoleAccess(); });
   setInterval(refreshRights, 90000);
@@ -761,6 +765,20 @@ function bindDrawerModules() {
   SettingsUI.init({});
 
   window.addEventListener('qs:terminal-updated', paintDrawer);
+
+  // switch store from the drawer (stores this person may work in)
+  const shopBtn = document.getElementById('drawer-shop-btn');
+  if (shopBtn) shopBtn.onclick = (e) => { e.preventDefault(); ShopSwitch.open(); };
+  window.addEventListener('qs:shop-switched', async () => {
+    paintDrawer();
+    Currency.applyLabels();
+    Cart.notifyUpdate();
+    await loadCatalogData();
+    await CatalogUI.renderLists();
+    loadPastReceipts();
+    if (!isStaffRole()) refreshCashTab();
+    UI.toast(`Now working in ${Auth.currentShop?.name || 'this store'}`);
+  });
   window.addEventListener('qs:prefs-changed', () => { applyScanButton(); loadCatalogData(); });
 
   window.addEventListener('currency-changed', () => {
