@@ -211,3 +211,11 @@
   max-width: 86vw; text-align: center; pointer-events: none;
 }
 .m-toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* store switcher in the drawer header */
+.drawer-shop-btn { display: flex; align-items: center; gap: 8px; background: none; border: none; color: inherit; font: inherit; padding: 6px 0; margin-top: 0; text-align: left; cursor: default; max-width: 100%; }
+.drawer-shop-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-shop-btn i, .drawer-shop-btn svg { width: 18px; height: 18px; display: none; flex-shrink: 0; }
+.drawer-shop-btn.multi { cursor: pointer; }
+.drawer-shop-btn.multi i, .drawer-shop-btn.multi svg { display: inline-block; }
+.drawer-shop-btn.multi:active { opacity: 0.7; }
