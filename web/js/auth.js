@@ -31,6 +31,23 @@ export const Auth = {
     return map[country] || 'KES';
   },
 
+  // Picks up rights an administrator changed in the back office. Returns true when something changed.
+  async refreshAccessRole() {
+    const p = this.currentProfile;
+    if (!p || !p.role_id || !navigator.onLine) return false;
+    try {
+      const { data: roleRow } = await supabase.from('access_roles')
+        .select('name, rights, pos_access, backoffice_access').eq('id', p.role_id).is('deleted_at', null).maybeSingle();
+      if (!roleRow) return false;
+      if (JSON.stringify(roleRow) === JSON.stringify(p.access_role || null)) return false;
+      p.access_role = roleRow;
+      localStorage.setItem(CONFIG.STORAGE_KEYS.AUTH_PROFILE, JSON.stringify(p));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+
   async syncSession() {
     try {
       if (navigator.onLine) {
@@ -115,6 +132,21 @@ export const Auth = {
           localStorage.removeItem('qs_pos_shift_cache');
         }
         localStorage.setItem('qs_pos_cache_shop', profile.shops.id);
+
+        // The role's rights decide which menu items this person can open. Kept with the profile for offline use.
+        try {
+          if (profile.role_id && navigator.onLine) {
+            const { data: roleRow } = await supabase.from('access_roles')
+              .select('name, rights, pos_access, backoffice_access').eq('id', profile.role_id).is('deleted_at', null).maybeSingle();
+            if (roleRow) profile.access_role = roleRow;
+          }
+        } catch (e) { /* roles not installed yet: the old behaviour applies */ }
+        if (!profile.access_role) {
+          try {
+            const cached = JSON.parse(localStorage.getItem(CONFIG.STORAGE_KEYS.AUTH_PROFILE) || 'null');
+            if (cached && cached.id === profile.id && cached.access_role) profile.access_role = cached.access_role;
+          } catch (e) { /* ignore */ }
+        }
 
         this.currentProfile = profile;
         this.currentShop = profile.shops;

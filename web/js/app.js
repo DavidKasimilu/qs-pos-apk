@@ -239,13 +239,41 @@ function isStaffRole() {
   return String(Auth.currentProfile?.role || '').toLowerCase() === 'staff';
 }
 
+// What the signed-in role may open in the menu (Roles & permissions in the back office).
+// Administrators can open everything. A role without POS menu rights saved yet keeps the old behaviour:
+// staff only sell and look at sales, everybody else can open everything.
+function menuRight(key) {
+  const tier = String(Auth.currentProfile?.role || '').toLowerCase();
+  if (['admin', 'owner'].includes(tier)) return true;
+  const rights = Auth.currentProfile?.access_role?.rights;
+  if (Array.isArray(rights) && (rights.includes('*') || rights.some((k) => String(k).startsWith('pos.')))) {
+    return rights.includes('*') || rights.includes(key);
+  }
+  if (tier === 'staff') return ['pos.sales', 'pos.manage_sales'].includes(key);
+  return true;
+}
+
+function canOpenBackOffice() {
+  const tier = String(Auth.currentProfile?.role || '').toLowerCase();
+  if (['admin', 'owner'].includes(tier)) return true;
+  const role = Auth.currentProfile?.access_role;
+  return role ? role.backoffice_access === true : tier !== 'staff';
+}
+
+const NAV_RIGHT = { pos: 'pos.sales', sales: 'pos.manage_sales', products: 'pos.products', inventory: 'pos.inventory', settings: 'pos.settings' };
+
 function applyRoleAccess() {
   const staff = isStaffRole();
   document.querySelectorAll('#side-drawer .drawer-link').forEach((link) => {
-    const allowed = !staff || ['pos', 'sales'].includes(link.dataset.nav) || link.id === 'btn-drawer-logout';
+    let allowed = true;
+    if (link.dataset.nav) allowed = menuRight(NAV_RIGHT[link.dataset.nav] || '');
+    else if (link.id === 'link-open-shift') allowed = menuRight('pos.shift');
+    else if (link.id === 'link-goto-backoffice') allowed = canOpenBackOffice();
     link.classList.toggle('drawer-disabled', !allowed);
     link.disabled = !allowed;
   });
+  const shiftOpt = document.getElementById('opt-shift');
+  if (shiftOpt) { shiftOpt.classList.toggle('drawer-disabled', !menuRight('pos.shift')); shiftOpt.disabled = !menuRight('pos.shift'); }
   const logoutLabel = document.querySelector('#btn-drawer-logout span');
   if (logoutLabel) logoutLabel.textContent = staff ? 'Lock Terminal' : 'Log Out';
   // staff do not see Cash management in Manage Sales
@@ -410,6 +438,9 @@ function bootTerminal() {
 
   paintDrawer();
   Terminal.startHeartbeat();
+  const refreshRights = () => Auth.refreshAccessRole().then((changed) => { if (changed) applyRoleAccess(); });
+  setInterval(refreshRights, 90000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshRights(); });
   applyScanButton();
 
   Router.navigate('pos');
@@ -696,7 +727,7 @@ function bindDrawerModules() {
       e.preventDefault();
       closeDrawer();
       const target = link.dataset.nav;
-      if (isStaffRole() && !['pos', 'sales'].includes(target)) return;
+      if (!menuRight(NAV_RIGHT[target] || '')) return;
 
       if (target === 'pos') Router.navigate('pos');
       else if (target === 'sales') {
