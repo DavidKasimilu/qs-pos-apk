@@ -324,8 +324,6 @@ function applyRoleAccess() {
   });
   const shiftOpt = document.getElementById('opt-shift');
   if (shiftOpt) { shiftOpt.classList.toggle('drawer-disabled', !menuRight('pos.shift')); shiftOpt.disabled = !menuRight('pos.shift'); }
-  const logoutLabel = document.querySelector('#btn-drawer-logout span');
-  if (logoutLabel) logoutLabel.textContent = staff ? 'Lock Terminal' : 'Log Out';
   // staff do not see Cash management in Manage Sales
   document.querySelector('#sales-title-menu [data-sales-tab="cash"]')?.classList.toggle('hidden', staff);
 }
@@ -1177,15 +1175,6 @@ function bindTerminalActions() {
     backOfficeLink.onclick = (e) => {
       e.preventDefault();
       window.open(CONFIG.BACKOFFICE_URL, '_blank');
-    };
-  }
-
-  const logoutBtn = document.getElementById('btn-drawer-logout');
-  if (logoutBtn) {
-    logoutBtn.onclick = async (e) => {
-      e.preventDefault();
-      if (isStaffRole()) { lockTerminal(); return; }
-      if (await UI.confirm('Log out of QuickSell POS?')) await Auth.signOut();
     };
   }
 
