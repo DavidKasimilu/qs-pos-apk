@@ -1,5 +1,5 @@
 // Run AFTER `npx cap add android`. Customises the generated native project:
-// icons, white splash, permissions, portrait + keyboard resize, version, release signing.
+// icons, white splash, permissions, portrait at start (switchable in Settings) + keyboard resize, version, release signing.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +83,7 @@ const javaDir = path.join(app, 'src', 'main', 'java', ...cfg.appId.split('.'));
 if (!fs.existsSync(path.join(javaDir, 'MainActivity.java'))) die(`MainActivity.java not found in ${javaDir}`);
 fs.writeFileSync(path.join(javaDir, 'MainActivity.java'), `package ${cfg.appId};
 
+import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.JavascriptInterface;
@@ -97,6 +98,8 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    // tablets (smallest side 600dp or more) open in landscape; phones keep the portrait start. The app's Orientation setting takes over from the web page.
+    if (getResources().getConfiguration().smallestScreenWidthDp >= 600) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     hook();
   }
 
@@ -131,6 +134,17 @@ public class MainActivity extends BridgeActivity {
       @JavascriptInterface public float top() { return topDp; }
       @JavascriptInterface public float bottom() { return bottomDp; }
     }, "QSInsets");
+    wv.addJavascriptInterface(new Object() {
+      // Settings > Software customization > Orientation: portrait | landscape | auto (rotates with the phone)
+      @JavascriptInterface public void setOrientation(final String mode) {
+        runOnUiThread(() -> {
+          int v = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+          if ("landscape".equals(mode)) v = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+          else if ("auto".equals(mode)) v = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
+          setRequestedOrientation(v);
+        });
+      }
+    }, "QSOrientation");
     wv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> measure(wv));
     wv.post(() -> measure(wv));
   }
