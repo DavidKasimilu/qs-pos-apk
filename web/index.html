@@ -36,20 +36,20 @@
   <!-- 0. SCREEN LOCK / 4-DIGIT PIN ENTRY OVERLAY -->
   <!-- ===================================================================== -->
   <section id="screen-pin-lock" class="screen hidden" style="z-index:999; background:var(--primary-teal-dark); color:#fff; align-items:center; justify-content:center;">
-    <div style="text-align:center; padding:20px; max-width:320px; width:100%;">
+    <div class="pin-lock-inner" style="text-align:center; padding:20px; width:100%;">
       <i data-lucide="lock" style="width:52px; height:52px; margin-bottom:12px; color:#fff;"></i>
       <h2 style="font-size:1.4rem; font-weight:800; margin-bottom:4px;">TERMINAL LOCKED</h2>
       <p id="lock-shop-name" style="font-size:0.85rem; opacity:0.85; margin-bottom:4px;"></p>
       <p style="font-size:0.85rem; opacity:0.85; margin-bottom:24px;">Enter your 4-digit PIN</p>
 
-      <div id="pin-dots-wrap" style="display:flex; justify-content:center; gap:16px; margin-bottom:32px;">
+      <div id="pin-dots-wrap" class="pin-dots-wrap">
         <span class="pin-dot"></span>
         <span class="pin-dot"></span>
         <span class="pin-dot"></span>
         <span class="pin-dot"></span>
       </div>
 
-      <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:14px; width:100%;">
+      <div class="pin-grid">
         <button type="button" class="pin-key-btn" data-key="1">1</button>
         <button type="button" class="pin-key-btn" data-key="2">2</button>
         <button type="button" class="pin-key-btn" data-key="3">3</button>
@@ -384,12 +384,9 @@
       <button type="button" class="drawer-link" data-nav="settings">
         <i data-lucide="settings"></i> <span>Settings</span>
       </button>
-      <div style="border-top:1px solid #e2e8f0; margin:10px 0;"></div>
-      <button type="button" class="drawer-link" id="link-goto-backoffice" style="color:var(--primary-teal); font-weight:700;">
+      <div class="drawer-divider"></div>
+      <button type="button" class="drawer-link" id="link-goto-backoffice">
         <i data-lucide="monitor-play"></i> <span>Back Office</span>
-      </button>
-      <button type="button" class="drawer-link" id="btn-drawer-logout" style="color:var(--danger-red); margin-top:auto;">
-        <i data-lucide="log-out"></i> <span>Log Out</span>
       </button>
     </nav>
     <div class="drawer-footer">
