@@ -219,3 +219,20 @@
 .drawer-shop-btn.multi { cursor: pointer; }
 .drawer-shop-btn.multi i, .drawer-shop-btn.multi svg { display: inline-block; }
 .drawer-shop-btn.multi:active { opacity: 0.7; }
+
+/* ---- landscape (tablets, or a phone turned sideways) ---- */
+@media (orientation: landscape) {
+  .side-drawer { width: min(46vw, 340px); }
+  .qs-dialog, .m-info-dialog, .m-pick { max-height: 92vh; overflow-y: auto; }
+  .pos-product-list.grid { grid-template-columns: repeat(5, 1fr); }
+  .m-scroll, .m-settings-body { padding-left: env(safe-area-inset-left, 0); padding-right: env(safe-area-inset-right, 0); }
+  .m-card, .m-list { max-width: 900px; margin-left: auto; margin-right: auto; }
+  .m-pad-page { max-width: 760px; margin: 0 auto; width: 100%; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .drawer-link { padding: 11px 20px; }
+  .drawer-header { padding-top: 12px; padding-bottom: 10px; }
+  .m-list-row { padding: 16px 18px; }
+  .m-empty { padding-top: 28px; }
+  .m-empty-icon { width: 90px; height: 90px; margin-bottom: 12px; }
+}
