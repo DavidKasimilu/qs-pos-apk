@@ -113,10 +113,14 @@ function renderMain() {
 function renderSoftware() {
   setBar({ title: 'Software customization', back: true });
   const p = Prefs.get();
-  const choice = (key, title) => `
+  const choice = (key, title) => {
+    const value = key === 'orientation' ? effectiveOrientation() : p[key];
+    const note = key === 'orientation' && !p.orientationChosen ? (isTablet() ? ' (tablet default)' : ' (phone default)') : '';
+    return `
     <button type="button" class="m-choice-row" data-choice="${key}">
-      <span class="m-choice-title">${title}</span><span class="m-choice-val">${esc(LABELS[key][p[key]] || p[key])}</span>
+      <span class="m-choice-title">${title}</span><span class="m-choice-val">${esc(LABELS[key][value] || value)}${note}</span>
     </button>`;
+  };
   const toggle = (id, title, on, extra = '', disabled = false) => `
     <div class="m-toggle-row">
       <div class="m-toggle-main"><span>${title}</span>${disabled ? '<span class="m-soon">Coming soon</span>' : ''}</div>
@@ -150,9 +154,10 @@ function renderSoftware() {
       const key = b.dataset.choice;
       if (key === 'currency') return changeCurrency();
       const options = Object.entries(LABELS[key]).map(([value, label]) => ({ value, label }));
-      const v = await pickOption(b.querySelector('.m-choice-title').textContent, options, Prefs.get()[key]);
+      const current = key === 'orientation' ? effectiveOrientation() : Prefs.get()[key];
+      const v = await pickOption(b.querySelector('.m-choice-title').textContent, options, current);
       if (!v) return;
-      Prefs.set({ [key]: v });
+      Prefs.set(key === 'orientation' ? { orientation: v, orientationChosen: true } : { [key]: v });
       if (key === 'orientation') applyOrientation();
       if (key === 'homeLayout') window.dispatchEvent(new CustomEvent('qs:prefs-changed'));
       renderSoftware(); icons(); bindInfo(ui.body);
@@ -187,16 +192,35 @@ async function changeCurrency() {
   if (page === 'software') { renderSoftware(); icons(); bindInfo(ui.body); }
 }
 
-// Portrait is the default. Landscape / auto rotate only work where the Android app allows rotation.
+// Tablets (smallest side 600dp or more) open in landscape, phones in portrait. The person can change it in Settings.
+export function isTablet() {
+  const ua = navigator.userAgent || '';
+  const smallest = Math.min(window.screen?.width || 0, window.screen?.height || 0);
+  return smallest >= 600 || (/android/i.test(ua) && !/mobile/i.test(ua)) || /ipad/i.test(ua);
+}
+
+export function effectiveOrientation() {
+  const p = Prefs.get();
+  if (p.orientationChosen && ['portrait', 'landscape', 'auto'].includes(p.orientation)) return p.orientation;
+  return isTablet() ? 'landscape' : 'portrait';
+}
+
+// The Android app turns the screen through its own bridge (QSOrientation); a browser uses the web API.
 export function applyOrientation() {
-  const want = Prefs.get().orientation;
+  const want = effectiveOrientation();
   try {
+    if (window.QSOrientation && window.QSOrientation.setOrientation) {
+      window.QSOrientation.setOrientation(want);
+      return;
+    }
     if (screen.orientation && screen.orientation.lock) {
       if (want === 'auto') screen.orientation.unlock();
       else screen.orientation.lock(want === 'landscape' ? 'landscape' : 'portrait').catch(() => {});
     }
   } catch (e) { /* not supported here */ }
 }
+
+applyOrientation();   // as early as possible, so the login screen already has the right orientation
 
 // ---------------------------------------------------------------------------
 // Printers

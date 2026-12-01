@@ -90,9 +90,22 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       localStorage.removeItem(LOCK_FLAG);   // the device no longer knows its store: use the normal sign-in
     }
-    const session = await Auth.syncSession();
-    if (session?.user) bootTerminal();
-    else Router.navigate('splash', false);
+    // Fast launch: the person, store, rights and catalog saved on this device are shown at once;
+    // the server check and the fresh data arrive behind the screen.
+    const saved = Auth.restoreCachedSession();
+    if (saved?.user && saved.profile && saved.shop?.id && saved.shop.id !== 'offline_shop') {
+      bootTerminal();
+      Auth.syncSession().then((state) => {
+        if (!state) { window.location.reload(); return; }          // the server no longer accepts this login
+        paintDrawer();
+        applyRoleAccess();
+        Currency.applyLabels();
+      }).catch(() => {});
+    } else {
+      const session = await Auth.syncSession();
+      if (session?.user) bootTerminal();
+      else Router.navigate('splash', false);
+    }
   } catch (err) {
     Router.navigate('splash', false);
   } finally {
@@ -196,10 +209,31 @@ async function verifyPinCode() {
   }
   lockBusy = true;
   try {
-    await Auth.unlockWithPin(shop.id, pin);     // online: server check; offline: this device's saved PINs
-    localStorage.removeItem(LOCK_FLAG);
-    sessionStorage.setItem(UNLOCKED_FLAG, '1');
-    window.location.reload();                   // start fresh as this person (the cover hides the reload)
+    // 1) This device already knows the person: the PIN is checked here, with no network, and they are in at once.
+    const local = await Auth.tryLocalUnlock(shop.id, pin);
+    if (local.ok) {
+      const personId = local.entry.id;
+      enterAfterUnlock();
+      // The server confirms the PIN behind the screen (and refreshes rights and the catalog). Selling is never held up.
+      Auth.upgradeSessionWithPin(shop.id, pin).then((r) => {
+        if (r.ok) { paintDrawer(); applyRoleAccess(); return; }
+        if (r.fatal) {
+          // the PIN was changed or the account switched off since this device saved it
+          StaffCache.forget(personId);
+          localStorage.removeItem('qs_pos_operator');
+          localStorage.setItem(LOCK_FLAG, '1');
+          sessionStorage.removeItem(UNLOCKED_FLAG);
+          showPinLock();
+          UI.alert('Your PIN was changed or your account is switched off. Enter your new PIN, or ask your manager.');
+        }
+      });
+      return;
+    }
+
+    // 2) Not known on this device yet (first unlock) or the PIN is new: the server checks it.
+    if (!navigator.onLine) throw Auth.localUnlockError(local);
+    await Auth.signInWithShopPin(shop.id, pin);
+    enterAfterUnlock();
   } catch (err) {
     resetPinEntry();
     const wrap = document.getElementById('pin-dots-wrap');
@@ -208,6 +242,21 @@ async function verifyPinCode() {
     lockBusy = false;
     await UI.alert(err.message || 'Incorrect PIN. Please try again.');
   }
+}
+
+// Opens the app for the person who just unlocked, in place (no page reload).
+function enterAfterUnlock() {
+  localStorage.removeItem(LOCK_FLAG);
+  sessionStorage.setItem(UNLOCKED_FLAG, '1');
+  // the device's own store is the default: if someone switched to another store before locking, start clean
+  if (Auth.currentShop?.id && getStoredShop()?.id && Auth.currentShop.id !== getStoredShop().id) {
+    window.location.reload();
+    return;
+  }
+  document.getElementById('screen-pin-lock')?.classList.add('hidden');
+  resetPinEntry();
+  lockBusy = false;
+  bootTerminal();
 }
 
 async function lockTerminal() {
@@ -428,6 +477,8 @@ function applyScanButton() {
   if (on) document.getElementById('search-input-wrap')?.classList.remove('hidden');
 }
 
+let bootedOnce = false;
+
 function bootTerminal() {
   const shop = Auth.currentShop;
   // this device now knows its store, so the lock screen can sign cashiers and staff in with their PIN
@@ -441,10 +492,15 @@ function bootTerminal() {
 
   paintDrawer();
   ShopSwitch.refreshList().then(paintDrawer);
-  Terminal.startHeartbeat();
-  const refreshRights = () => Auth.refreshAccessRole().then((changed) => { if (changed) applyRoleAccess(); });
-  setInterval(refreshRights, 90000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshRights(); });
+  if (!bootedOnce) {
+    bootedOnce = true;
+    Terminal.startHeartbeat();
+    const refreshRights = () => Auth.refreshAccessRole().then((changed) => { if (changed) applyRoleAccess(); });
+    setInterval(refreshRights, 90000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshRights(); });
+    // fresh data that arrived behind the screen (after a fast unlock or a fast launch)
+    window.addEventListener('qs:catalog-refreshed', () => { loadCatalogData(); CatalogUI.renderLists(); });
+  }
   applyScanButton();
 
   Router.navigate('pos');

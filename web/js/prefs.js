@@ -4,7 +4,8 @@ const DEFAULTS = {
   wakelock: 'enabled', haptics: 'enabled', printerType: 'system', paperWidth: '58', autoPrint: 'yes',
   homeLayout: 'list',          // list | grid
   cartLayout: 'increase',      // increase (same item adds to its quantity) | lines (every tap is a new line)
-  orientation: 'portrait',     // portrait | landscape | auto
+  orientation: 'portrait',     // portrait | landscape | auto (used once the person has chosen one)
+  orientationChosen: false,    // until then: tablets open in landscape, phones in portrait
   receiptSummary: 'on',        // show the "payment done" page after a sale
   cameraScan: 'off',           // camera button in the item search
   terminalType: 'PHONE/TAB',

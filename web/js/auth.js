@@ -169,8 +169,17 @@ export const Auth = {
 
         // Refresh local IndexedDB catalog with current shop products
         if (this.currentShop?.id) {
-          await this.refreshLocalCatalog(this.currentShop.id);
-          SyncEngine.startBackgroundSync();
+          let haveCatalog = false;
+          try { haveCatalog = (await IDB.getCatalog()).length > 0; } catch (e) { /* ignore */ }
+          const refresh = this.refreshLocalCatalog(this.currentShop.id)
+            .then(() => { SyncEngine.startBackgroundSync(); })
+            .catch((e) => console.warn('[Auth] Catalog refresh failed:', e));
+          if (!haveCatalog) {
+            await refresh;                       // first time on this device: the catalog is needed before selling
+          } else {
+            // the saved catalog is shown at once; the fresh one arrives in the background
+            refresh.then(() => window.dispatchEvent(new CustomEvent('qs:catalog-refreshed')));
+          }
         }
 
         return { user: this.currentUser, profile: this.currentProfile, shop: this.currentShop };
@@ -256,19 +265,43 @@ export const Auth = {
     return 'offline';
   },
 
-  async unlockOffline(shopId, pin) {
+  // the message for a failed check against the PINs saved on this device
+  localUnlockError(r) {
+    if (r.reason === 'empty') return new Error('No PINs are saved on this device yet. Connect to the internet and unlock once with your PIN, then it will also work offline.');
+    if (r.reason === 'locked') { const m = Math.max(1, Math.ceil((r.retryAfter || 60) / 60)); return new Error(`Too many wrong PINs. Try again in ${m} minute${m === 1 ? '' : 's'}.`); }
+    if (r.reason === 'ambiguous') return new Error('Two employees share this PIN. Ask your manager to give one of you a different PIN.');
+    return new Error('Incorrect PIN. (You are offline: only people who already unlocked once with internet can unlock.)');
+  },
+
+  // Checks the PIN against this device first, with no network at all, and lets the person in at once.
+  // Returns the result of the check; { ok: true } means they are now the active person.
+  async tryLocalUnlock(shopId, pin) {
     const r = await StaffCache.verify(shopId, pin);
-    if (!r.ok) {
-      if (r.reason === 'empty') throw new Error('No PINs are saved on this device yet. Connect to the internet and unlock once with your PIN, then it will also work offline.');
-      if (r.reason === 'locked') { const m = Math.max(1, Math.ceil((r.retryAfter || 60) / 60)); throw new Error(`Too many wrong PINs. Try again in ${m} minute${m === 1 ? '' : 's'}.`); }
-      if (r.reason === 'ambiguous') throw new Error('Two employees share this PIN. Ask your manager to give one of you a different PIN.');
-      throw new Error('Incorrect PIN. (You are offline: only people who already unlocked once with internet can unlock.)');
-    }
+    if (!r.ok) return r;
     const e = r.entry;
     localStorage.setItem('qs_pos_operator', JSON.stringify({ id: e.id }));
     this.currentUser = { id: e.id, email: e.email };
     this.currentProfile = e.profile;
     this.currentShop = e.profile.shops || this.currentShop;
+    return r;
+  },
+
+  // After a fast local unlock, with internet: the server confirms the PIN and gives this person a real session.
+  // Never blocks the screen. Returns { ok: true } | { ok: false, fatal: true } (PIN changed / account off) | { ok: false }.
+  async upgradeSessionWithPin(shopId, pin) {
+    if (!navigator.onLine) return { ok: false };
+    try {
+      await this.signInWithShopPin(shopId, pin);
+      return { ok: true };
+    } catch (e) {
+      // wrong PIN or deactivated on the server: the saved copy on this device is out of date
+      return { ok: false, fatal: e.kind === 'invalid', error: e };
+    }
+  },
+
+  async unlockOffline(shopId, pin) {
+    const r = await this.tryLocalUnlock(shopId, pin);
+    if (!r.ok) throw this.localUnlockError(r);
     return true;
   },
 
@@ -297,7 +330,9 @@ export const Auth = {
     const payload = await res.json().catch(() => ({}));
 
     if (payload.error === 'ambiguous' || payload.error === 'locked') {
-      throw new Error(payload.message || 'Please try again later.');
+      const err = new Error(payload.message || 'Please try again later.');
+      err.kind = payload.error;
+      throw err;
     }
     if (res.status === 404) {
       throw new Error('PIN sign-in is not set up on the server yet (the pin-auth function is not deployed).');
@@ -306,7 +341,11 @@ export const Auth = {
       throw new Error('PIN sign-in is blocked by the server (Verify JWT must be switched off for the pin-auth function).');
     }
     if (res.status >= 500) throw new Error('Sign-in is temporarily unavailable. Please try again in a moment.');
-    if (!res.ok || !payload.token_hash) throw new Error(payload.message || payload.error || GENERIC);
+    if (!res.ok || !payload.token_hash) {
+      const err = new Error(payload.message || payload.error || GENERIC);
+      if (res.status === 401 || res.status === 403 || res.status === 400) err.kind = 'invalid';   // the server says: not this PIN / not this person
+      throw err;
+    }
 
     const { error } = await supabase.auth.verifyOtp({ token_hash: payload.token_hash, type: 'magiclink' });
     if (error) throw new Error(GENERIC);

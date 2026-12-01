@@ -32,6 +32,12 @@ function loadLock() {
 export const StaffCache = {
   get(userId) { return load()[userId] || null; },
 
+  // the PIN of this person changed or the account was switched off: they must unlock online again
+  forget(userId) {
+    const map = load();
+    if (map[userId]) { delete map[userId]; save(map); }
+  },
+
   nameFor(userId) { return load()[userId]?.profile?.full_name || ''; },
 
   count(shopId) { return Object.values(load()).filter((e) => e.shop_id === shopId).length; },
@@ -65,11 +71,9 @@ export const StaffCache = {
     const entries = Object.values(load()).filter((e) => e.shop_id === shopId);
     if (!entries.length) return { ok: false, reason: 'empty' };
 
-    const hits = [];
-    for (const e of entries) {
-      const h = await derive(pin, unb64(e.salt), e.iter || ITER);
-      if (h === e.hash) hits.push(e);
-    }
+    // all saved people are checked at the same time (the phone does the slow hashing in parallel)
+    const hashes = await Promise.all(entries.map((e) => derive(pin, unb64(e.salt), e.iter || ITER)));
+    const hits = entries.filter((e, i) => hashes[i] === e.hash);
     if (hits.length === 1) {
       localStorage.removeItem(LOCK_KEY);
       return { ok: true, entry: hits[0] };
