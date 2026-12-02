@@ -69,6 +69,56 @@ export const Cart = {
     this.notifyUpdate();
   },
 
+  // replace one line with what was entered on the item screen (quantity, price, discount, remark)
+  updateLine(index, quantity, price, discountVal, discountType, remark) {
+    const it = this.items[index];
+    if (!it) return;
+    const qty = Math.max(0.01, parseFloat(quantity) || 1);
+    const unit = Math.max(0, parseFloat(price) || 0);
+    const raw = Math.max(0, parseFloat(discountVal) || 0);
+    const discount = discountType === 'pct' ? (unit * qty) * (Math.min(100, raw) / 100) : Math.min(unit * qty, raw);
+    it.quantity = qty;
+    it.unitPrice = unit;
+    it.discountAmount = discount;
+    it.remark = remark || '';
+    it.total = Math.max(0, unit * qty - discount);
+    this.notifyUpdate();
+  },
+
+  // change the quantity of one line of the ticket (its discount scales with it)
+  setQuantity(index, quantity) {
+    const it = this.items[index];
+    if (!it) return;
+    const qty = Math.max(0.01, parseFloat(quantity) || 1);
+    it.discountAmount = it.quantity ? it.discountAmount * (qty / it.quantity) : 0;
+    it.quantity = qty;
+    it.total = Math.max(0, it.unitPrice * qty - it.discountAmount);
+    this.notifyUpdate();
+  },
+
+  // remove one line (logged like a cleared ticket, for the audit trail)
+  async removeItem(index) {
+    const it = this.items[index];
+    if (!it) return;
+    this.items.splice(index, 1);
+    this.notifyUpdate();
+    if (!this.activeShopId) return;
+    const log = {
+      id: crypto.randomUUID(), shop_id: this.activeShopId, product_id: it.id, product_name: it.name,
+      quantity: it.quantity, unit_price: it.unitPrice, reason: 'Mobile terminal item removed from ticket', created_at: new Date().toISOString(),
+    };
+    try {
+      if (navigator.onLine && supabase) {
+        const { error } = await supabase.from('cart_discard_logs').insert([log]);
+        if (error) throw error;
+      } else {
+        await IDB.queueOutbox('CART_DISCARD', log);
+      }
+    } catch (e) {
+      await IDB.queueOutbox('CART_DISCARD', log);
+    }
+  },
+
   setTicketDiscount(amount) {
     this.ticketDiscount = Math.max(0, parseFloat(amount) || 0);
     this.notifyUpdate();

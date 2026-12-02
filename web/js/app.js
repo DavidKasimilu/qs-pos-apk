@@ -17,10 +17,12 @@ import { Scanner } from './scanner.js';
 import { CatalogUI } from './catalog-ui.js';
 import { SettingsUI } from './settings-ui.js';
 import { ShopSwitch } from './shop-switch.js';
+import { PosLayout } from './pos-layout.js';
 
 let pendingEmail = '';
 let currentCustomizingProduct = null;
 let customDiscountMode = 'pct';
+let editingLineIndex = null;     // a ticket line being changed on the item screen (null = adding a new item)
 let catalogSearchQuery = '';
 let productsList = [];
 let categoriesList = [];
@@ -187,6 +189,18 @@ window.QS_onBack = function () {
   if (open) { open.classList.add('hidden'); return true; }
   const dialogOpen = document.querySelector('.qs-dialog-backdrop');                       // info / choice dialogs
   if (dialogOpen) { dialogOpen.click(); return true; }                                  // choice / info dialogs close; alerts wait for OK
+  // sale pages that open on top of the sales screen, topmost first
+  const sale = [
+    ['screen-paid', null], ['screen-split', 'btn-split-back'], ['screen-payment', 'btn-pay-back'],
+    ['modal-item-customizer', 'btn-close-customizer'], ['modal-customer', 'btn-close-customer'], ['screen-ticket', 'vt-back'],
+  ];
+  for (const [id, closeId] of sale) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) {
+      if (closeId) document.getElementById(closeId)?.click();             // 'paid' has no back: start a new sale instead
+      return true;
+    }
+  }
   const subs = [...document.querySelectorAll('.qs-sub-screen:not(.hidden)')];             // product / category pages
   if (subs.length) { subs[subs.length - 1].querySelector('[data-sub-back]')?.click(); return true; }
   const view = Router.current;
@@ -529,12 +543,31 @@ async function loadCatalogData() {
   }
 
   if (catSelect) {
-    catSelect.innerHTML = `<option value="all">All Items</option>` +
-      categoriesList.map((c) => `<option value="${c.id}">${c.name}</option>`).join('');
+    const previous = catSelect.value;
+    catSelect.innerHTML = `<option value="all">All Items</option><option value="favorites">Favourites</option>` +
+      categoriesList.map((c) => `<option value="${c.id}">${escHtml(c.name)}</option>`).join('');
+    catSelect.value = [...catSelect.options].some((o) => o.value === previous) ? previous : 'all';
   }
 
-  renderProductRows(productsList.filter((p) => p.is_active !== false));
+  applyCatalogFilter();
   populateInventoryDropdowns();
+}
+
+// the items shown on the sales screen: category (or favourites) + the search text
+function applyCatalogFilter() {
+  const term = (document.getElementById('inp-pos-search')?.value || '').toLowerCase().trim();
+  const cat = document.getElementById('sel-pos-category')?.value || 'all';
+  const favs = cat === 'favorites' ? CatalogUI.favoriteIds() : null;
+  const filtered = productsList.filter((p) => {
+    if (p.is_active === false) return false;
+    const matchCat = cat === 'all' || (favs ? favs.has(p.id) : p.category_id === cat);
+    const matchText = !term ||
+      (p.name && p.name.toLowerCase().includes(term)) ||
+      (p.barcode && p.barcode.toLowerCase().includes(term)) ||
+      (p.sku && p.sku.toLowerCase().includes(term));
+    return matchCat && matchText;
+  });
+  renderProductRows(filtered);
 }
 
 function renderProductRows(items) {
@@ -583,7 +616,11 @@ function renderProductRows(items) {
   container.querySelectorAll('.product-list-row').forEach((row) => {
     row.onclick = () => {
       const found = items.find((p) => p.id === row.dataset.id);
-      if (found) openItemCustomizer(found);
+      if (!found) return;
+      // one tap adds the item (a count badge shows on it); an item with no price asks for the price first
+      const price = Number(found.retail_price ?? found.price ?? 0);
+      if (!(price > 0)) openItemCustomizer(found);
+      else { Cart.addItem(found, 1); Device.tap(); }
     };
   });
   container.querySelectorAll('[data-info]').forEach((btn) => {
@@ -817,6 +854,8 @@ function bindDrawerModules() {
     reload: async () => { await loadCatalogData(); await CatalogUI.renderLists(); },
   });
   SettingsUI.init({});
+  PosLayout.init();
+  window.addEventListener('qs:favorites-changed', applyCatalogFilter);
 
   window.addEventListener('qs:terminal-updated', paintDrawer);
 
@@ -1249,20 +1288,7 @@ function bindTerminalActions() {
       if (!searchWrap.classList.contains('hidden')) searchInput.focus();
     };
 
-    const filterCatalog = () => {
-      const term = searchInput.value.toLowerCase().trim();
-      const cat = document.getElementById('sel-pos-category').value;
-      const filtered = productsList.filter((p) => {
-        if (p.is_active === false) return false;
-        const matchCat = cat === 'all' || p.category_id === cat;
-        const matchText = !term || 
-          (p.name && p.name.toLowerCase().includes(term)) || 
-          (p.barcode && p.barcode.toLowerCase().includes(term)) ||
-          (p.sku && p.sku.toLowerCase().includes(term));
-        return matchCat && matchText;
-      });
-      renderProductRows(filtered);
-    };
+    const filterCatalog = applyCatalogFilter;
 
     searchInput.oninput = filterCatalog;
     const catSelect = document.getElementById('sel-pos-category');
@@ -1315,10 +1341,38 @@ function bindTerminalActions() {
       const disc = parseFloat(document.getElementById('inp-custom-discount').value) || 0;
       const remark = document.getElementById('inp-custom-remark').value.trim();
 
-      Cart.addItem(currentCustomizingProduct, qty, price, disc, customDiscountMode, remark);
+      if (editingLineIndex !== null) Cart.updateLine(editingLineIndex, qty, price, disc, customDiscountMode, remark);   // ADD = keep it on the receipt
+      else Cart.addItem(currentCustomizingProduct, qty, price, disc, customDiscountMode, remark);
+      editingLineIndex = null;
       modalCust.classList.add('hidden');
     };
   }
+
+  const removeBtn = document.getElementById('btn-remove-from-receipt');
+  if (removeBtn && modalCust) {
+    removeBtn.onclick = (e) => {
+      e.preventDefault();
+      if (editingLineIndex !== null) Cart.removeItem(editingLineIndex);
+      editingLineIndex = null;
+      modalCust.classList.add('hidden');
+    };
+  }
+
+  const discFixed = document.getElementById('btn-disc-mode-fixed');
+  const discPct = document.getElementById('btn-disc-mode-pct');
+  if (discFixed && discPct) {
+    discFixed.onclick = (e) => { e.preventDefault(); customDiscountMode = 'fixed'; paintDiscMode(); };
+    discPct.onclick = (e) => { e.preventDefault(); customDiscountMode = 'pct'; paintDiscMode(); };
+  }
+
+  // tapping a line in View Items (phone) or the ticket panel (tablet)
+  window.addEventListener('qs:edit-ticket-line', (e) => {
+    const index = e.detail?.index;
+    const line = Cart.items[index];
+    if (!line) return;
+    const product = productsList.find((p) => p.id === line.id) || { id: line.id, name: line.name, retail_price: line.unitPrice };
+    openItemCustomizer(product, index);
+  });
 
   const modalCustList = document.getElementById('modal-customer');
   const openCust = document.getElementById('btn-open-customer-modal');
@@ -1371,18 +1425,34 @@ function bindTerminalActions() {
   }
 }
 
-function openItemCustomizer(product) {
+function paintDiscMode() {
+  const fixed = document.getElementById('btn-disc-mode-fixed');
+  const pct = document.getElementById('btn-disc-mode-pct');
+  if (!fixed || !pct) return;
+  fixed.textContent = Currency.code;
+  const on = 'background:var(--primary-teal-light); color:var(--primary-teal); font-weight:700; padding:6px 12px; border:none; border-radius:3px; cursor:pointer;';
+  const off = 'background:#f1f5f9; color:var(--text-main); font-weight:700; padding:6px 12px; border:none; border-radius:3px; cursor:pointer;';
+  fixed.style.cssText = customDiscountMode === 'pct' ? off : on;
+  pct.style.cssText = customDiscountMode === 'pct' ? on : off;
+}
+
+// Item screen. Adding a new item (lineIndex = null) or changing / removing a line of the ticket.
+function openItemCustomizer(product, lineIndex = null) {
   currentCustomizingProduct = product;
+  editingLineIndex = lineIndex;
+  const line = lineIndex !== null ? Cart.items[lineIndex] : null;
   const modal = document.getElementById('modal-item-customizer');
-  const rawPrice = product.retail_price ?? product.price ?? 0;
+  const rawPrice = line ? line.unitPrice : (product.retail_price ?? product.price ?? 0);
 
-  document.getElementById('customizer-item-name').textContent = product.name || 'Custom Item';
+  document.getElementById('customizer-item-name').textContent = (line ? line.name : product.name) || 'Custom Item';
   document.getElementById('inp-custom-price').value = Number(rawPrice).toFixed(2);
-  document.getElementById('inp-custom-qty').value = 1;
-  document.getElementById('inp-custom-discount').value = '0.00';
-  document.getElementById('inp-custom-remark').value = '';
+  document.getElementById('inp-custom-qty').value = line ? Number(line.quantity.toFixed(2)) : 1;
+  document.getElementById('inp-custom-discount').value = line ? Number(line.discountAmount || 0).toFixed(2) : '0.00';
+  document.getElementById('inp-custom-remark').value = line ? (line.remark || '') : '';
+  document.getElementById('btn-remove-from-receipt')?.classList.toggle('hidden', !line);
 
-  customDiscountMode = 'pct';
+  customDiscountMode = line ? 'fixed' : 'pct';
+  paintDiscMode();
   modal.classList.remove('hidden');
 }
 

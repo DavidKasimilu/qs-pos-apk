@@ -63,13 +63,23 @@ function setMethod(m) {
 
 function updateChange() {
   const tendered = parseFloat($('pay-cash-input').value);
-  const el = $('pay-change');
-  if (Number.isNaN(tendered) || tendered + 0.005 < total) {
-    el.textContent = Number.isNaN(tendered) ? '-' : `Short ${fmt(total - tendered)}`;
-    el.style.color = '#b91c1c';
+  const col = $('pay-change-col');
+  const vr = $('pay-vr');
+  const shortRow = $('pay-short-row');
+  const showChange = (on) => { col.classList.toggle('hidden', !on); vr.classList.toggle('hidden', !on); };
+  if (Number.isNaN(tendered)) {
+    showChange(false);
+    shortRow.classList.add('hidden');
+  } else if (tendered + 0.005 < total) {
+    showChange(false);
+    shortRow.classList.remove('hidden');
+    $('pay-change').textContent = fmt(r2(total - tendered));
   } else {
-    el.textContent = fmt(r2(tendered - total));
-    el.style.color = '';
+    // more than is due: the change is shown next to the total
+    shortRow.classList.add('hidden');
+    const change = r2(tendered - total);
+    $('pay-change-top').textContent = fmt(change);
+    showChange(change > 0.004);
   }
 }
 
