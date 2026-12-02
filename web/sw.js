@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qs-pos-mobile-direct-v21';
+const CACHE_NAME = 'qs-pos-mobile-direct-v23';
 
 const CRITICAL_ASSETS = [
   './',
@@ -7,6 +7,7 @@ const CRITICAL_ASSETS = [
   './css/mobile-theme.css',
   './css/mobile-layout.css',
   './css/mobile-screens.css',
+  './css/tablet.css',
   './js/config.js',
   './js/idb.js',
   './js/sync.js',
@@ -22,6 +23,7 @@ const CRITICAL_ASSETS = [
   './js/staff-cache.js',
   './js/router.js',
   './js/terminal.js',
+  './js/pos-layout.js',
   './js/shop-switch.js',
   './js/scanner.js',
   './js/settings-ui.js',

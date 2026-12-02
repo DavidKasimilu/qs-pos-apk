@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./css/mobile-theme.css" />
   <link rel="stylesheet" href="./css/mobile-layout.css" />
   <link rel="stylesheet" href="./css/mobile-screens.css" />
+  <link rel="stylesheet" href="./css/tablet.css" />
   <script src="https://unpkg.com/lucide@latest"></script>
   <script>
     /* Real visible height: 100vh on Android Chrome includes the area behind the address bar / nav buttons,
@@ -291,9 +292,12 @@
   <!-- ===================================================================== -->
   <section id="screen-pos" class="screen hidden">
     <header class="pos-top-appbar">
-      <button type="button" class="icon-touch-btn" id="btn-open-drawer" aria-label="Open Menu">
-        <i data-lucide="menu"></i>
-      </button>
+      <div class="bar-left">
+        <button type="button" class="icon-touch-btn" id="btn-open-drawer" aria-label="Open Menu">
+          <i data-lucide="menu"></i>
+        </button>
+        <button type="button" class="view-items-btn hidden" id="btn-view-items" aria-label="View items">View Items <span class="vi-box vi-count">0</span></button>
+      </div>
       <div style="display:flex; align-items:center; gap:8px;">
         <span id="appbar-offline-icon" style="display:none; color:#fef08a;" title="Operating Offline">
           <i data-lucide="wifi-off" style="width:20px; height:20px;"></i>
@@ -657,7 +661,7 @@
         </div>
       </div>
       <div class="form-underline-group">
-        <label>Line Discount</label>
+        <label>Discount</label>
         <div class="underline-input-wrap" style="display:flex; align-items:center;">
           <button type="button" id="btn-disc-mode-fixed" style="padding:6px 12px; border:none; background:#f1f5f9; font-weight:700; border-radius:3px; cursor:pointer;">VAL</button>
           <input type="number" step="0.01" id="inp-custom-discount" value="0.00" style="flex:1; margin:0 8px;" />
@@ -665,11 +669,12 @@
         </div>
       </div>
       <div class="form-underline-group">
-        <label>Remark / Notes</label>
+        <label>Remark</label>
         <div class="underline-input-wrap">
           <input type="text" id="inp-custom-remark" placeholder="e.g. Extra hot" />
         </div>
       </div>
+      <button type="button" id="btn-remove-from-receipt" class="hidden" style="width:100%; height:56px; margin-top:30px; background:#fff; border:1.5px solid var(--danger-red); color:var(--danger-red); font-weight:700; font-size:1rem; border-radius:4px; letter-spacing:.02em; cursor:pointer;">REMOVE FROM RECEIPT</button>
     </div>
   </div>
 
@@ -806,6 +811,23 @@
   </div>
 
   <!-- Checkout: Payment -> Split -> Payment done -->
+  <!-- View Items: what is in the ticket. Tap a line to change it or remove it. -->
+  <section id="screen-ticket" class="screen hidden" style="background:#f1f5f9; z-index:120;">
+    <header class="pos-top-appbar">
+      <div class="bar-left">
+        <button type="button" class="icon-touch-btn" id="vt-back" aria-label="Back"><i data-lucide="arrow-left"></i></button>
+        <span class="view-items-btn static">View Items <span class="vi-box vi-count">0</span></span>
+      </div>
+      <div class="appbar-actions">
+        <button type="button" class="icon-touch-btn" id="vt-discount" aria-label="Ticket discount"><i data-lucide="tag"></i></button>
+        <button type="button" class="icon-touch-btn" id="vt-customer" aria-label="Customer"><i data-lucide="user-plus"></i></button>
+        <button type="button" class="icon-touch-btn" id="vt-more" aria-label="More"><i data-lucide="more-vertical"></i></button>
+      </div>
+    </header>
+    <div class="vt-charge-wrap"><button type="button" class="vt-charge" id="vt-charge"><span>CHARGE</span><span class="tk-charge-amount">0.00</span></button></div>
+    <div class="tk-panel vt-panel" data-editable="1"></div>
+  </section>
+
   <div id="screen-payment" class="screen hidden" style="background:#f1f5f9; z-index:190;">
     <div class="pos-top-appbar">
       <div style="display:flex; align-items:center; gap:4px;">
@@ -818,17 +840,20 @@
       </div>
     </div>
     <div class="pay-body">
-      <div id="pay-total" class="pay-big">0.00</div>
-      <div class="pay-sub">Total <span id="pay-cur"></span></div>
+      <div class="pay-stats">
+        <div><strong id="pay-total" class="pay-big">0.00</strong><span class="pay-sub">Total <span id="pay-cur"></span></span></div>
+        <div class="paid-vr hidden" id="pay-vr"></div>
+        <div class="hidden" id="pay-change-col"><strong id="pay-change-top" class="pay-big">0.00</strong><span class="pay-sub">Change</span></div>
+      </div>
       <div class="pay-methods">
         <button type="button" class="pay-method active" data-pay-method="cash">Cash</button>
         <button type="button" class="pay-method" data-pay-method="mpesa">Mobile Money</button>
         <button type="button" class="pay-method" data-pay-method="card">Card</button>
       </div>
       <div id="pay-cash-wrap">
-        <div class="pay-sub" style="margin-top:28px;">Cash received</div>
+        <div class="pay-sub" style="margin-top:28px;">Amount due</div>
         <input type="number" inputmode="decimal" step="0.01" id="pay-cash-input" class="pay-input" />
-        <div class="pay-change-row"><span>Change</span><strong id="pay-change">0.00</strong></div>
+        <div class="pay-change-row hidden" id="pay-short-row"><span>Short by</span><strong id="pay-change" style="color:#b91c1c;">0.00</strong></div>
       </div>
       <div id="pay-ref-wrap" class="hidden">
         <div class="pay-sub" id="pay-ref-label" style="margin-top:28px;">Reference code</div>
