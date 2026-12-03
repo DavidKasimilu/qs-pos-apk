@@ -26,21 +26,19 @@ export function showNotice({ title, message, actions }) {
   const buttons = (actions && actions.length ? actions : [{ label: 'OK', primary: true }]);
   const wrap = document.createElement('div');
   wrap.id = 'qs-notice';
-  wrap.style.cssText = 'position:fixed; inset:0; z-index:10050; background:rgba(15,23,42,.55); display:flex; align-items:center; justify-content:center; padding:24px;';
+  wrap.className = 'qs-dialog-backdrop';
   wrap.innerHTML = `
-    <div style="background:#fff; border-radius:14px; max-width:360px; width:100%; padding:22px; box-shadow:0 20px 50px rgba(0,0,0,.25);">
-      <h3 style="margin:0 0 8px; font-size:1.05rem; color:#0f172a;">${esc(title)}</h3>
-      <p style="margin:0 0 18px; font-size:0.92rem; line-height:1.45; color:#475569; white-space:pre-line;">${esc(message)}</p>
-      <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;"></div>
+    <div class="qs-dialog" role="alertdialog" aria-modal="true">
+      <h3 class="qs-dialog-title">${esc(title)}</h3>
+      <p class="qs-dialog-msg">${esc(message)}</p>
+      <div class="qs-dialog-actions"></div>
     </div>`;
-  const row = wrap.querySelector('div > div:last-child');
+  const row = wrap.querySelector('.qs-dialog-actions');
   buttons.forEach((b) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = b.label;
-    btn.style.cssText = b.primary
-      ? 'background:#0f766e; color:#fff; border:0; border-radius:8px; padding:10px 16px; font-weight:700; font-size:0.85rem;'
-      : 'background:#f1f5f9; color:#334155; border:0; border-radius:8px; padding:10px 16px; font-weight:600; font-size:0.85rem;';
+    btn.className = `qs-dialog-btn${b.primary ? ' primary' : ''}`;
     btn.onclick = () => { wrap.remove(); if (b.onClick) b.onClick(); };
     row.appendChild(btn);
   });
@@ -59,6 +57,18 @@ export const Shift = {
     if (!this.state.loaded) return false;                 // unknown: do not sell
     if (this.state.unavailable) return true;              // server has no shift feature yet: do not brick the POS
     return !this.state.required || !!this.state.shift;
+  },
+
+  // Who may start a shift: admins/owners, roles holding the 'pos.shift' right (or '*'), and - for roles that
+  // have no POS rights saved yet - everybody except plain staff (the previous behaviour).
+  canStart() {
+    const tier = String(Auth.currentProfile?.role || '').toLowerCase();
+    if (['admin', 'owner'].includes(tier)) return true;
+    const rights = Auth.currentProfile?.access_role?.rights;
+    if (Array.isArray(rights) && (rights.includes('*') || rights.some((k) => String(k).startsWith('pos.')))) {
+      return rights.includes('*') || rights.includes('pos.shift');
+    }
+    return tier !== 'staff';
   },
 
   canCloseCurrent() {
@@ -81,7 +91,9 @@ export const Shift = {
     this.active = false;
     clearInterval(this.timer);
     window.__qsSalesBlocked = false;
-    document.getElementById('qs-shift-gate')?.style.setProperty('display', 'none');
+    document.body.classList.remove('shift-locked');
+    document.getElementById('qs-shift-empty')?.style.setProperty('display', 'none');
+    document.getElementById('pos-items-container')?.classList.remove('shift-hidden');
   },
 
   readCache(shopId) {
@@ -171,48 +183,45 @@ export const Shift = {
   },
 
   // ------------------------------------------------------------------ UI
+  // Start flow: "Open Shift" (amount) -> "Start Shift" (are you sure?) -> shift opens.
+  async beginStart() {
+    if (!this.canStart()) return;
+    if (!navigator.onLine) return UI.alert('You are offline. Connect to the internet to start a shift.');
+    const raw = await UI.prompt('Enter shift opening amount', {
+      title: 'Open Shift', value: '0.00', okLabel: 'Open shift',
+      validate: (v) => { const n = parseFloat(v === '' ? '0' : v); return Number.isNaN(n) || n < 0 ? 'Enter 0 or more.' : ''; },
+    });
+    if (raw === null) return;
+    const cash = parseFloat(raw === '' ? '0' : raw);
+    const ok = await UI.confirm(`Are you sure want to start shift ?\n\nStarting cash amount : ${money(cash)}`, {
+      title: 'Start Shift', okLabel: 'Start',
+    });
+    if (!ok) return;
+    try {
+      const res = await this.startShift(cash, null);
+      if (!res.created) showNotice({ title: 'Shift already running', message: 'A shift was already started for this store. You have joined it.' });
+    } catch (err) {
+      UI.alert(err.message);
+    }
+  },
+
   mount() {
     if (this.mounted) return;
     this.mounted = true;
 
-    // 1) the "Start shift" gate (full screen, blocks everything until a shift exists)
-    const gate = document.createElement('div');
-    gate.id = 'qs-shift-gate';
-    gate.style.cssText = 'position:fixed; inset:0; z-index:9500; background:#f1f5f9; display:none; align-items:center; justify-content:center; padding:20px; overflow-y:auto;';
-    gate.innerHTML = `
-      <div style="background:#fff; border-radius:16px; width:100%; max-width:380px; padding:26px; box-shadow:0 10px 40px rgba(15,23,42,.12);">
-        <div style="font-size:0.75rem; font-weight:800; letter-spacing:.08em; color:#0f766e;">NO SHIFT OPEN</div>
-        <h2 style="margin:6px 0 4px; font-size:1.4rem; color:#0f172a;">Start a shift</h2>
-        <p id="qs-gate-sub" style="margin:0 0 18px; font-size:0.85rem; color:#64748b;"></p>
-        <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:6px;">Opening cash in the drawer (<span id="qs-gate-cur">KES</span>)</label>
-        <input id="qs-gate-cash" type="number" inputmode="decimal" min="0" step="0.01" value="0" style="width:100%; box-sizing:border-box; padding:12px; font-size:1.1rem; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:14px;" />
-        <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:6px;">Note (optional)</label>
-        <input id="qs-gate-notes" type="text" maxlength="200" placeholder="e.g. morning shift" style="width:100%; box-sizing:border-box; padding:12px; font-size:0.95rem; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:18px;" />
-        <p id="qs-gate-msg" style="display:none; font-size:0.8rem; color:#b45309; background:#fef3c7; padding:8px 10px; border-radius:8px; margin:0 0 14px;"></p>
-        <button id="qs-gate-start" type="button" style="width:100%; padding:14px; border:0; border-radius:10px; background:#0f766e; color:#fff; font-weight:800; font-size:0.95rem;">START SHIFT</button>
-        <button id="qs-gate-lock" type="button" style="width:100%; margin-top:10px; padding:12px; border:0; border-radius:10px; background:#f1f5f9; color:#334155; font-weight:700; font-size:0.85rem;">LOCK TERMINAL / SWITCH USER</button>
-      </div>`;
-    document.body.appendChild(gate);
+    // 1) empty state shown in place of the products while no shift is open
+    const empty = document.createElement('div');
+    empty.id = 'qs-shift-empty';
+    empty.className = 'shift-empty';
+    empty.style.display = 'none';
+    empty.innerHTML = `
+      <svg viewBox="0 0 24 24" width="64" height="64" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l3.5 3.5"/></svg>
+      <p class="shift-empty-title"></p>
+      <p class="shift-empty-sub"></p>
+      <button type="button" class="btn-primary-blue shift-empty-btn">START SHIFT</button>`;
+    empty.querySelector('.shift-empty-btn').onclick = () => this.beginStart();
 
-    gate.querySelector('#qs-gate-start').onclick = async () => {
-      const btn = gate.querySelector('#qs-gate-start');
-      const cash = parseFloat(gate.querySelector('#qs-gate-cash').value || '0');
-      if (Number.isNaN(cash) || cash < 0) return UI.alert('Enter the opening cash (0 or more).');
-      btn.disabled = true; btn.textContent = 'STARTING...';
-      try {
-        const res = await this.startShift(cash, gate.querySelector('#qs-gate-notes').value.trim());
-        if (!res.created) showNotice({ title: 'Shift already running', message: 'A shift was already started for this store. You have joined it.' });
-        gate.querySelector('#qs-gate-cash').value = '0';
-        gate.querySelector('#qs-gate-notes').value = '';
-      } catch (err) {
-        UI.alert(err.message);
-      } finally {
-        btn.disabled = false; btn.textContent = 'START SHIFT';
-      }
-    };
-    gate.querySelector('#qs-gate-lock').onclick = () => window.dispatchEvent(new CustomEvent('qs:lock-terminal'));
-
-    // 2) shift status strip above the charge bar
+    // 2) shift status strip above the charge bar (only while a shift is open)
     const strip = document.createElement('div');
     strip.id = 'qs-shift-strip';
     strip.style.cssText = 'display:none; font-size:0.75rem; font-weight:700; text-align:center; padding:5px 8px; cursor:pointer;';
@@ -220,8 +229,9 @@ export const Shift = {
     const pill = document.getElementById('connection-status-pill');
     if (pill && pill.parentNode) pill.parentNode.insertBefore(strip, pill);
     else document.body.appendChild(strip);
+    this.emptyEl = empty;
 
-    // 3) menu entry: 3-dot menu (the side drawer no longer has a Shift entry; shift end lives in Cash management)
+    // 3) menu entry: 3-dot menu (shift end lives in Cash management)
     const overflow = document.getElementById('overflow-popup');
     const lockItem = document.getElementById('opt-lock-terminal');
     if (overflow && lockItem && !document.getElementById('opt-shift')) {
@@ -242,49 +252,45 @@ export const Shift = {
 
   render() {
     if (!this.mounted) return;
-    const gate = document.getElementById('qs-shift-gate');
     const strip = document.getElementById('qs-shift-strip');
+    const list = document.getElementById('pos-items-container');
+    const empty = this.emptyEl;
     const need = this.active && this.state.loaded && !this.state.unavailable && this.state.required && !this.state.shift;
     const unknown = this.active && !this.state.loaded;
+    const locked = need || unknown;
 
-    const staff = String(Auth.currentProfile?.role || '').toLowerCase() === 'staff';
-    if (gate) {
-      gate.style.display = need || unknown ? 'flex' : 'none';
-      // staff can sell but cannot start a shift: only the form is replaced by an instruction
-      gate.querySelector('h2').textContent = staff ? 'Waiting for a shift' : 'Start a shift';
-      gate.querySelectorAll('input, label, #qs-gate-start').forEach((el) => { el.style.display = staff ? 'none' : ''; });
-      gate.querySelector('#qs-gate-sub').textContent =
-        `${Auth.currentShop?.name || 'Store'} - ${Auth.currentProfile?.full_name || Auth.currentUser?.email || ''}`;
-      gate.querySelector('#qs-gate-cur').textContent = currency();
-      const msg = gate.querySelector('#qs-gate-msg');
-      const startBtn = gate.querySelector('#qs-gate-start');
-      if (staff && !unknown) {
-        msg.style.display = 'block';
-        msg.textContent = 'No shift is open yet. Ask a cashier, manager or admin to start one, then try again.';
-      } else if (unknown) {
-        msg.style.display = 'block';
-        msg.textContent = 'Connect to the internet to check the shift for this store.';
-        startBtn.disabled = true;
-      } else if (!navigator.onLine) {
-        msg.style.display = 'block';
-        msg.textContent = 'You are offline. Connect to the internet to start a shift.';
-        startBtn.disabled = true;
+    document.body.classList.toggle('shift-locked', locked);
+    if (list) {
+      list.classList.toggle('shift-hidden', locked);
+      // keep the empty state right before the product list (the list moves on tablets)
+      if (empty && list.parentNode && empty.nextSibling !== list) list.parentNode.insertBefore(empty, list);
+    }
+    if (empty) {
+      empty.style.display = locked ? 'flex' : 'none';
+      const title = empty.querySelector('.shift-empty-title');
+      const sub = empty.querySelector('.shift-empty-sub');
+      const btn = empty.querySelector('.shift-empty-btn');
+      btn.style.display = 'none';
+      sub.textContent = '';
+      if (unknown) {
+        title.textContent = 'Open shift to continue';
+        sub.textContent = 'Connect to the internet to check the shift for this store.';
+      } else if (this.canStart()) {
+        title.textContent = 'Open shift to continue';
+        btn.style.display = '';
+        btn.disabled = !navigator.onLine;
+        if (!navigator.onLine) sub.textContent = 'You are offline. Connect to the internet to start a shift.';
       } else {
-        msg.style.display = 'none';
-        startBtn.disabled = false;
+        title.textContent = 'No shift is open';
+        sub.textContent = 'You do not have permission to start a shift. Ask a manager or administrator to start one.';
       }
     }
 
     if (strip) {
-      if (this.active && this.state.loaded && !this.state.unavailable && this.state.required) {
+      if (this.active && this.state.loaded && !this.state.unavailable && this.state.required && this.state.shift) {
         strip.style.display = 'block';
-        if (this.state.shift) {
-          strip.style.background = '#dcfce7'; strip.style.color = '#166534';
-          strip.textContent = `Shift open since ${new Date(this.state.shift.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - ${this.state.shift.opened_by_name || ''}`;
-        } else {
-          strip.style.background = '#fee2e2'; strip.style.color = '#991b1b';
-          strip.textContent = 'No shift open - tap to start';
-        }
+        strip.style.background = '#dcfce7'; strip.style.color = '#166534';
+        strip.textContent = `Shift open since ${new Date(this.state.shift.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - ${this.state.shift.opened_by_name || ''}`;
       } else {
         strip.style.display = 'none';
       }
@@ -292,12 +298,12 @@ export const Shift = {
   },
 
   async openModal() {
-    if (String(Auth.currentProfile?.role || '').toLowerCase() === 'staff') {
-      showNotice({ title: 'Not available', message: 'Only a cashier, manager or admin can open the shift screen.' });
+    if (!this.canStart()) {
+      showNotice({ title: 'Not available', message: 'You do not have permission to open the shift screen.' });
       return;
     }
     await this.refresh();
-    if (!this.state.shift) { this.render(); return; }          // the gate takes over
+    if (!this.state.shift) { UI.toast('No shift is open'); return; }
 
     const s = this.state.shift;
     const t = s.totals || {};
@@ -315,7 +321,7 @@ export const Shift = {
       <div style="background:#fff; width:100%; max-width:520px; max-height:92vh; overflow-y:auto; border-radius:18px 18px 0 0; padding:20px 20px 28px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
           <h3 style="margin:0; font-size:1.15rem;">Current shift <span style="font-size:0.7rem; background:#dcfce7; color:#166534; padding:3px 8px; border-radius:99px; margin-left:6px; vertical-align:middle;">OPEN</span></h3>
-          <button type="button" id="qs-shift-x" style="border:0; background:#f1f5f9; border-radius:8px; padding:6px 12px; font-weight:700;">Close</button>
+          <button type="button" id="qs-shift-x" class="qs-dialog-btn primary">Close</button>
         </div>
         ${row('Started', esc(when(s.opened_at)))}
         ${row('Started by', esc(s.opened_by_name || '-'))}
@@ -339,13 +345,13 @@ export const Shift = {
       actions.innerHTML = '<p style="font-size:0.8rem; color:#64748b; margin:0;">Only the person who started this shift, or a manager, can close it.</p>';
       return;
     }
-    actions.innerHTML = `<button type="button" id="qs-shift-close-btn" style="width:100%; padding:14px; border:0; border-radius:10px; background:#b91c1c; color:#fff; font-weight:800;">CLOSE SHIFT / END OF DAY</button>`;
+    actions.innerHTML = `<button type="button" id="qs-shift-close-btn" class="btn-primary-blue btn-danger">CLOSE SHIFT / END OF DAY</button>`;
     actions.querySelector('#qs-shift-close-btn').onclick = () => {
       actions.innerHTML = `
         <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:6px;">Cash counted in the drawer (${cur})</label>
         <input id="qs-close-cash" type="number" inputmode="decimal" min="0" step="0.01" placeholder="${money(t.expected_cash)}" style="width:100%; box-sizing:border-box; padding:12px; font-size:1.1rem; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:12px;" />
         <input id="qs-close-notes" type="text" maxlength="200" placeholder="Note (optional)" style="width:100%; box-sizing:border-box; padding:12px; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:14px;" />
-        <button type="button" id="qs-close-confirm" style="width:100%; padding:14px; border:0; border-radius:10px; background:#b91c1c; color:#fff; font-weight:800;">CONFIRM CLOSE</button>`;
+        <button type="button" id="qs-close-confirm" class="btn-primary-blue btn-danger">CONFIRM CLOSE</button>`;
       actions.querySelector('#qs-close-confirm').onclick = async () => {
         const counted = parseFloat(actions.querySelector('#qs-close-cash').value);
         if (Number.isNaN(counted) || counted < 0) return UI.alert('Enter the cash counted in the drawer.');

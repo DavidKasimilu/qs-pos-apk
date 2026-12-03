@@ -53,8 +53,7 @@ async function loadOrders(s) {
   return { live, pays };
 }
 
-async function compute() {
-  const s = Shift.state.shift;
+async function compute(s = Shift.state.shift) {
   if (!s) return null;
   const t = s.totals || {};
   const rep = {
@@ -94,6 +93,7 @@ async function compute() {
     }
   } else rep.partial = true;
 
+  if (s.closed_at && s.actual_cash != null) rep.actual = Number(s.actual_cash);
   rep.net = rep.gross - rep.refunds - rep.discounts - rep.creditNote;
   rep.expected = r2(rep.start + rep.cashSale + rep.advance + rep.creditSettle - rep.cashRefund + rep.paidIn - rep.paidOut);
   return rep;
@@ -104,8 +104,8 @@ async function compute() {
 // ---------------------------------------------------------------------------
 const row = (label, value, cls = '') => `<div class="cm-row ${cls}"><span>${esc(label)}</span><span>${esc(value)}</span></div>`;
 
-function render(rep) {
-  const body = $('cm-body');
+function render(rep, target = 'cm-body') {
+  const body = $(target);
   if (!body) return;
   if (!rep) {
     body.innerHTML = '<div class="cm-card"><p class="cm-empty">No shift is open. Start a shift to see the cash drawer.</p></div>';
@@ -119,6 +119,7 @@ function render(rep) {
   body.innerHTML = `
     <div class="cm-meta">Shift number: ${esc(rep.number)}</div>
     <div class="cm-meta cm-meta2"><span>Shift opened by: ${esc(s.opened_by_name || '-')}</span><span>${esc(fmtDateTime(s.opened_at))}</span></div>
+    ${s.closed_at ? `<div class="cm-meta cm-meta2 cm-meta3"><span>Shift closed by: ${esc(s.closed_by_name || s.closed_by_user || '-')}</span><span>${esc(fmtDateTime(s.closed_at))}</span></div>` : ''}
     <div class="cm-card">
       <h4>Cash drawer</h4>
       ${row('Starting cash', money(rep.start))}
@@ -176,7 +177,9 @@ async function loadEntries() {
 // ---------------------------------------------------------------------------
 // Sub screens
 // ---------------------------------------------------------------------------
-const SUBS = ['screen-shift-end', 'screen-drawer-txn', 'screen-shift-history'];
+const SUBS = ['screen-shift-end', 'screen-drawer-txn', 'screen-shift-history', 'screen-shift-detail'];
+let detailRep = null;
+let historyRows = [];
 function openSub(id) { SUBS.forEach((s) => $(s)?.classList.toggle('hidden', s !== id)); }
 function closeSubs() { SUBS.forEach((s) => $(s)?.classList.add('hidden')); }
 
@@ -200,6 +203,8 @@ function openShiftEnd() {
 async function runShiftEnd() {
   const counted = parseFloat($('se-actual').value);
   if (Number.isNaN(counted) || counted < 0) return UI.alert('Enter the actual cash counted in the drawer.');
+  const sure = await UI.confirm('Are you sure want to complete shift end ?', { title: 'Shift end', okLabel: 'Complete' });
+  if (!sure) return;
   const btn = $('btn-se-run');
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = 'CLOSING...';
@@ -219,9 +224,8 @@ async function runShiftEnd() {
   }
 }
 
-async function saveAction() {
-  const btn = $('btn-save-cash-action');
-  const type = $('cash-action-type').value;
+async function saveAction(type) {
+  const btns = [$('btn-pay-in'), $('btn-pay-out')];
   const amountEl = $('inp-cash-action-amount');
   const noteEl = $('inp-cash-action-note');
   const amount = parseFloat(amountEl.value);
@@ -229,7 +233,7 @@ async function saveAction() {
   if (!navigator.onLine || !supabase) return UI.alert('Recording cash in/out needs an internet connection.');
   if (Number.isNaN(amount) || amount <= 0) return UI.alert('Enter an amount greater than 0.');
   if (type === 'out' && !noteEl.value.trim()) return UI.alert('Add a reason for the cash out.');
-  btn.disabled = true; btn.textContent = 'SAVING...';
+  btns.forEach((b) => { b.disabled = true; });
   try {
     const { error } = await supabase.from('cash_transactions').insert([{
       id: crypto.randomUUID(), shop_id: Auth.currentShop.id, cashier_id: Auth.currentUser.id,
@@ -238,12 +242,18 @@ async function saveAction() {
     if (error) throw error;
     amountEl.value = ''; noteEl.value = '';
     await refresh();
+    $('dt-available').textContent = `${Currency.code} ${money(report ? report.expected : 0)}`;
+    UI.toast(type === 'in' ? 'Paid in recorded' : 'Paid out recorded');
   } catch (err) {
     UI.alert('Could not record cash transaction: ' + (err.message || err));
   } finally {
-    btn.disabled = false; btn.textContent = 'RECORD CASH TRANSACTION';
+    btns.forEach((b) => { b.disabled = false; });
   }
 }
+
+const fmtDay = (d) => d.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
+const fmtTime = (d) => d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+const CLOCK = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l3.5 3.5"/></svg>';
 
 async function openHistory() {
   openSub('screen-shift-history');
@@ -252,23 +262,30 @@ async function openHistory() {
   if (!navigator.onLine || !supabase) { box.innerHTML = '<p class="cm-empty">Connect to the internet to see shift history.</p>'; return; }
   try {
     const { data, error } = await supabase.from('shifts').select('*').eq('shop_id', Auth.currentShop.id)
-      .order('opened_at', { ascending: false }).limit(30);
+      .order('opened_at', { ascending: false }).limit(50);
     if (error) throw error;
-    box.innerHTML = (data || []).length ? data.map((x) => {
-      const open = !x.closed_at;
-      const v = Number(x.cash_variance);
-      return `<div class="cm-card" style="margin-bottom:10px;">
-        <div class="cm-row cm-strong"><span>${esc(fmtDateTime(x.opened_at))}</span><span style="color:${open ? '#166534' : '#64748b'};">${open ? 'OPEN' : 'CLOSED'}</span></div>
-        ${x.opened_by_name ? row('Opened by', x.opened_by_name) : ''}
-        ${x.closed_at ? row('Closed', fmtDateTime(x.closed_at)) : ''}
-        ${x.opening_cash != null ? row('Starting cash', money(x.opening_cash)) : ''}
-        ${x.expected_cash != null ? row('Expected cash', money(x.expected_cash)) : ''}
-        ${x.actual_cash != null ? row('Actual cash', money(x.actual_cash)) : ''}
-        ${!Number.isNaN(v) && x.cash_variance != null ? row('Difference', (v > 0 ? '+' : '') + money(v)) : ''}
-      </div>`;
+    historyRows = data || [];
+    box.innerHTML = historyRows.length ? historyRows.map((x, i) => {
+      const o = new Date(x.opened_at);
+      const range = `${fmtTime(o)} - ${x.closed_at ? fmtTime(new Date(x.closed_at)) : 'Open'}`;
+      return `<button type="button" class="sh-item" data-i="${i}"><span class="sh-ico">${CLOCK}</span>
+        <span class="sh-txt"><b>${esc(fmtDay(o))}</b><small>${esc(range)}</small></span></button>`;
     }).join('') : '<p class="cm-empty">No shifts found.</p>';
   } catch (err) {
     box.innerHTML = `<p class="cm-empty">Shift history is not available: ${esc(err.message || err)}</p>`;
+  }
+}
+
+async function openShiftDetail(x) {
+  openSub('screen-shift-detail');
+  detailRep = null;
+  const body = $('sd-body');
+  body.innerHTML = '<p class="cm-empty">Loading...</p>';
+  try {
+    detailRep = await compute(x);
+    render(detailRep, 'sd-body');
+  } catch (err) {
+    body.innerHTML = `<p class="cm-empty">${esc(err.message || err)}</p>`;
   }
 }
 
@@ -301,14 +318,22 @@ export const CashMgmt = {
     $('btn-cm-shift-end')?.addEventListener('click', openShiftEnd);
     $('btn-cm-drawer')?.addEventListener('click', () => {
       if (!Shift.state.shift) return UI.alert('Start a shift before recording cash movements.');
+      $('dt-available').textContent = `${Currency.code} ${money(report ? report.expected : 0)}`;
       openSub('screen-drawer-txn');
     });
     $('btn-cm-history')?.addEventListener('click', openHistory);
     $('btn-cm-print')?.addEventListener('click', () => printReport(report));
     $('se-actual')?.addEventListener('input', updateDiff);
     $('btn-se-run')?.addEventListener('click', runShiftEnd);
-    $('btn-save-cash-action')?.addEventListener('click', saveAction);
-    document.querySelectorAll('.btn-cm-sub-back').forEach((b) => b.addEventListener('click', closeSubs));
+    $('btn-pay-in')?.addEventListener('click', () => saveAction('in'));
+    $('btn-pay-out')?.addEventListener('click', () => saveAction('out'));
+    $('sh-list')?.addEventListener('click', (e) => {
+      const it = e.target.closest('.sh-item');
+      if (it && historyRows[Number(it.dataset.i)]) openShiftDetail(historyRows[Number(it.dataset.i)]);
+    });
+    $('btn-sd-print')?.addEventListener('click', () => printReport(detailRep));
+    $('btn-sd-back')?.addEventListener('click', () => openSub('screen-shift-history'));
+    document.querySelectorAll('.btn-cm-sub-back:not(#btn-sd-back)').forEach((b) => b.addEventListener('click', closeSubs));
     window.addEventListener('popstate', closeSubs);   // device back button leaves these screens too
   },
 };

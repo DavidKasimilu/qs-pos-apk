@@ -459,24 +459,19 @@
     </header>
     <div class="cm-page" style="flex:1; overflow-y:auto;">
       <div class="cm-card" style="padding:16px;">
+        <p class="dt-available">Available cash amount : <span id="dt-available">0.00</span></p>
         <div class="form-underline-group">
-          <label>Action Type</label>
-          <div class="underline-input-wrap">
-            <select id="cash-action-type">
-              <option value="in">Paid in / Opening Float</option>
-              <option value="out">Paid out / Drop</option>
-            </select>
-          </div>
+          <label>Amount</label>
+          <div class="underline-input-wrap"><input type="number" inputmode="decimal" step="0.01" id="inp-cash-action-amount" placeholder="0.00" /></div>
         </div>
         <div class="form-underline-group">
-          <label>Amount (KES)</label>
-          <div class="underline-input-wrap"><input type="number" step="0.01" id="inp-cash-action-amount" placeholder="0.00" /></div>
-        </div>
-        <div class="form-underline-group">
-          <label>Reason / Note</label>
+          <label>Note</label>
           <div class="underline-input-wrap"><input type="text" id="inp-cash-action-note" placeholder="e.g. Morning float, Bank drop" /></div>
         </div>
-        <button type="button" class="btn-primary-blue" id="btn-save-cash-action">RECORD CASH TRANSACTION</button>
+        <div class="dt-btns">
+          <button type="button" class="btn-outline-blue" id="btn-pay-in">PAY IN</button>
+          <button type="button" class="btn-outline-blue" id="btn-pay-out">PAY OUT</button>
+        </div>
       </div>
       <div class="cm-card" style="padding:8px 16px 12px;">
         <h4 style="padding-left:0;">Entries this shift</h4>
@@ -486,10 +481,18 @@
   </section>
 
   <section id="screen-shift-history" class="screen hidden" style="z-index:20;">
-    <header class="pos-top-appbar">
-      <div class="m-bar-left"><button type="button" class="icon-touch-btn btn-cm-sub-back" aria-label="Back"><i data-lucide="arrow-left"></i></button><h3>Shift history</h3></div>
+    <header class="pos-top-appbar light">
+      <div class="m-bar-left"><button type="button" class="icon-touch-btn btn-cm-sub-back" aria-label="Back"><i data-lucide="x"></i></button><h3>Shifts</h3></div>
     </header>
-    <div class="cm-page" id="sh-list" style="flex:1; overflow-y:auto;"></div>
+    <div id="sh-list" class="sh-list" style="flex:1; overflow-y:auto;"></div>
+  </section>
+
+  <section id="screen-shift-detail" class="screen hidden" style="z-index:21;">
+    <header class="pos-top-appbar light">
+      <div class="m-bar-left"><button type="button" class="icon-touch-btn" id="btn-sd-back" aria-label="Back"><i data-lucide="arrow-left"></i></button><h3>Shift</h3></div>
+      <div class="appbar-actions"><button type="button" class="icon-touch-btn" id="btn-sd-print" aria-label="Print shift report"><i data-lucide="printer"></i></button></div>
+    </header>
+    <div class="cm-page" id="sd-body" style="flex:1; overflow-y:auto;"></div>
   </section>
 
   <!-- ===================================================================== -->
