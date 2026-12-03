@@ -1591,7 +1591,7 @@ async function commitSaleTransaction(payments) {
   }
 
   const totals = Cart.getTotals();
-  const receiptNo = `QS-M-${Date.now().toString().slice(-7)}`;
+  const receiptNo = `QS-M-${docStamp()}`;
   const orderId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
@@ -1696,4 +1696,10 @@ async function commitSaleTransaction(payments) {
   Cart.clearTicket(false);
   await loadCatalogData();
   return { order: fullOrder, synced: pushedOnline };
+}
+// Collision-proof document number part: YYMMDD-HHMMSS + 2 random chars (e.g. 261203-1430557K)
+function docStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${String(d.getFullYear()).slice(2)}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
 }

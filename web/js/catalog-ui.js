@@ -34,7 +34,7 @@ async function persistProduct(prod, isEdit) {
       if (prod.track_inventory) {
         await d.supabase.from('inventory').upsert([{
           shop_id: prod.shop_id, product_id: prod.id, quantity_on_hand: prod.stock_quantity, min_stock_level: 5.0, updated_at: nowIso,
-        }], { onConflict: 'product_id' });
+        }], { onConflict: 'shop_id,product_id' });
       }
     } else {
       await d.IDB.queueOutbox(isEdit ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT', payload);
