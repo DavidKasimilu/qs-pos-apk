@@ -1,0 +1,314 @@
+// Cash management screen (Manage sales > Cash management): shift summary, Shift end, Drawer transaction,
+// shift history and a printable shift report.
+import { supabase, Auth } from './auth.js';
+import { Shift, showNotice } from './shift.js';
+import { UI } from './ui.js';
+import { Currency } from './currency.js';
+import { printHtmlDoc } from './receipt.js';
+import { Prefs } from './prefs.js';
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (n) => (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const METHODS = { cash: 'Cash', mpesa: 'Mobile Money', card: 'Card' };
+const methodLabel = (m) => METHODS[m] || (String(m || 'other').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()));
+const $ = (id) => document.getElementById(id);
+
+const fmtDate = (d) => d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }).replace(', ', ',');
+const fmtDateTime = (iso) => {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  return `${fmtDate(d)} ${d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`;
+};
+
+let report = null;   // the numbers currently on screen (also used by Shift end and Print)
+
+// ---------------------------------------------------------------------------
+// Numbers
+// ---------------------------------------------------------------------------
+async function shiftNumber(s) {
+  const direct = s.shift_number ?? s.number;
+  if (direct != null) return direct;
+  try {
+    const { count, error } = await supabase.from('shifts').select('id', { count: 'exact', head: true })
+      .eq('shop_id', Auth.currentShop.id).lte('opened_at', s.opened_at);
+    if (!error && count != null) return count;
+  } catch (e) { /* fall through */ }
+  return '-';
+}
+
+async function loadOrders(s) {
+  const { data: orders, error } = await supabase.from('orders')
+    .select('id,total,discount_amount,order_status').eq('shift_id', s.id);
+  if (error) throw error;
+  const live = (orders || []).filter((o) => !/cancel|void/i.test(String(o.order_status || '')));
+  const ids = live.map((o) => o.id);
+  const pays = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error: e2 } = await supabase.from('payments')
+      .select('order_id,payment_method,amount').in('order_id', ids.slice(i, i + 100));
+    if (e2) throw e2;
+    pays.push(...(data || []));
+  }
+  return { live, pays };
+}
+
+async function compute() {
+  const s = Shift.state.shift;
+  if (!s) return null;
+  const t = s.totals || {};
+  const rep = {
+    shift: s, number: await shiftNumber(s),
+    start: Number(s.opening_cash) || 0,
+    cashSale: Number(t.cash_sales) || 0, cashRefund: 0,
+    advance: 0, creditSettle: 0,
+    paidIn: Number(t.cash_in) || 0, paidOut: Number(t.cash_out) || 0,
+    gross: Number(t.total_sales) || 0, refunds: 0, discounts: 0, creditNote: 0,
+    tendered: (Number(t.cash_sales) || 0) + (Number(t.other_payments) || 0),
+    bySale: { cash: Number(t.cash_sales) || 0 }, byRefund: {},
+    partial: false,
+  };
+  if (Number(t.other_payments)) rep.bySale.other = Number(t.other_payments);
+
+  if (navigator.onLine && supabase) {
+    try {
+      const { live, pays } = await loadOrders(s);
+      const refundIds = new Set(live.filter((o) => /refund|return/i.test(String(o.order_status || ''))).map((o) => o.id));
+      rep.discounts = live.reduce((a, o) => a + (Number(o.discount_amount) || 0), 0);
+      rep.gross = live.reduce((a, o) => a + (Number(o.total) || 0), 0) + rep.discounts;
+      rep.refunds = live.filter((o) => refundIds.has(o.id)).reduce((a, o) => a + (Number(o.total) || 0), 0);
+      rep.bySale = {}; rep.byRefund = {};
+      let tender = 0;
+      pays.forEach((p) => {
+        const m = p.payment_method || 'cash', a = Number(p.amount) || 0;
+        rep.bySale[m] = (rep.bySale[m] || 0) + a;
+        tender += a;
+        if (refundIds.has(p.order_id)) rep.byRefund[m] = (rep.byRefund[m] || 0) + a;
+      });
+      rep.cashSale = rep.bySale.cash || 0;
+      rep.cashRefund = rep.byRefund.cash || 0;
+      rep.tendered = tender - rep.refunds;
+    } catch (err) {
+      console.warn('[CashMgmt] using the shift totals only:', err.message || err);
+      rep.partial = true;
+    }
+  } else rep.partial = true;
+
+  rep.net = rep.gross - rep.refunds - rep.discounts - rep.creditNote;
+  rep.expected = r2(rep.start + rep.cashSale + rep.advance + rep.creditSettle - rep.cashRefund + rep.paidIn - rep.paidOut);
+  return rep;
+}
+
+// ---------------------------------------------------------------------------
+// Main screen
+// ---------------------------------------------------------------------------
+const row = (label, value, cls = '') => `<div class="cm-row ${cls}"><span>${esc(label)}</span><span>${esc(value)}</span></div>`;
+
+function render(rep) {
+  const body = $('cm-body');
+  if (!body) return;
+  if (!rep) {
+    body.innerHTML = '<div class="cm-card"><p class="cm-empty">No shift is open. Start a shift to see the cash drawer.</p></div>';
+    return;
+  }
+  const s = rep.shift;
+  const list = (obj, empty) => {
+    const keys = Object.keys(obj).filter((k) => obj[k]);
+    return keys.length ? keys.map((k) => `<div class="cm-pay"><span>${esc(methodLabel(k))}</span><span>${money(obj[k])}</span></div>`).join('') : `<p class="cm-empty">${empty}</p>`;
+  };
+  body.innerHTML = `
+    <div class="cm-meta">Shift number: ${esc(rep.number)}</div>
+    <div class="cm-meta cm-meta2"><span>Shift opened by: ${esc(s.opened_by_name || '-')}</span><span>${esc(fmtDateTime(s.opened_at))}</span></div>
+    <div class="cm-card">
+      <h4>Cash drawer</h4>
+      ${row('Starting cash', money(rep.start))}
+      ${row('Cash sale', money(rep.cashSale))}
+      ${row('Advance payment', money(rep.advance))}
+      ${row('Cash credit settlements', money(rep.creditSettle))}
+      ${row('Cash refund', money(rep.cashRefund))}
+      ${row('Paid in', money(rep.paidIn))}
+      ${row('Paid out', money(rep.paidOut))}
+      ${row('Expected cash amount', money(rep.expected), 'cm-strong')}
+    </div>
+    <div class="cm-card">
+      <h4>Sales summary</h4>
+      ${row('Gross sales', money(rep.gross), 'cm-strong')}
+      ${row('Refunds', money(rep.refunds))}
+      ${row('Discounts', money(rep.discounts))}
+      ${row('Credit note', money(rep.creditNote))}
+      ${row('Net sales', money(rep.net), 'cm-strong')}
+      ${row('Total tendered', money(rep.tendered), 'cm-strong')}
+    </div>
+    <div class="cm-card"><h4>Payment type wise sale</h4>${list(rep.bySale, 'No sales yet.')}</div>
+    <div class="cm-card"><h4>Payment types wise refunds</h4>${list(rep.byRefund, 'No refunds.')}</div>
+    ${rep.partial ? '<p class="cm-note">Offline: showing the last known shift totals. Connect to the internet for the full breakdown.</p>' : ''}`;
+}
+
+async function refresh() {
+  if (!$('cm-body')) return;
+  Currency.applyLabels();
+  await Shift.refresh();
+  report = await compute();
+  render(report);
+  await loadEntries();
+}
+
+async function loadEntries() {
+  const list = $('cash-entries-list');
+  const s = Shift.state.shift;
+  if (!list) return;
+  if (!s) { list.innerHTML = ''; return; }
+  if (!navigator.onLine || !supabase) {
+    list.innerHTML = '<p class="cm-empty">Connect to the internet to see cash entries.</p>';
+    return;
+  }
+  const { data, error } = await supabase.from('cash_transactions').select('*')
+    .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: false });
+  if (error) { list.innerHTML = `<p class="cm-empty" style="color:#b91c1c;">${esc(error.message)}</p>`; return; }
+  list.innerHTML = data.length ? data.map((c) => `
+    <div class="cm-entry">
+      <div><div style="font-weight:600;">${c.action_type === 'in' ? 'Paid in' : 'Paid out'}${c.note ? ' - ' + esc(c.note) : ''}</div>
+      <div class="cm-time">${new Date(c.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div>
+      <strong style="color:${c.action_type === 'in' ? '#166534' : '#b91c1c'};">${c.action_type === 'in' ? '+' : '-'} ${money(c.amount)}</strong>
+    </div>`).join('') : '<p class="cm-empty">No cash in/out recorded this shift.</p>';
+}
+
+// ---------------------------------------------------------------------------
+// Sub screens
+// ---------------------------------------------------------------------------
+const SUBS = ['screen-shift-end', 'screen-drawer-txn', 'screen-shift-history'];
+function openSub(id) { SUBS.forEach((s) => $(s)?.classList.toggle('hidden', s !== id)); }
+function closeSubs() { SUBS.forEach((s) => $(s)?.classList.add('hidden')); }
+
+function updateDiff() {
+  const exp = report ? report.expected : 0;
+  const v = parseFloat($('se-actual').value);
+  $('se-diff').textContent = money(Number.isNaN(v) ? 0 : v - exp);
+}
+
+function openShiftEnd() {
+  if (!Shift.state.shift || !report) return UI.alert('There is no open shift.');
+  if (!Shift.canCloseCurrent()) return showNotice({ title: 'Not allowed', message: 'Only the person who started this shift, or a manager, can end it.' });
+  $('se-expected').textContent = money(report.expected);
+  $('se-actual').value = '';
+  $('se-print').checked = true;
+  $('btn-se-run').textContent = `RUN SHIFT END PROCESS ${fmtDate(new Date()).toUpperCase()}`;
+  updateDiff();
+  openSub('screen-shift-end');
+}
+
+async function runShiftEnd() {
+  const counted = parseFloat($('se-actual').value);
+  if (Number.isNaN(counted) || counted < 0) return UI.alert('Enter the actual cash counted in the drawer.');
+  const btn = $('btn-se-run');
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'CLOSING...';
+  const snapshot = { ...report, actual: counted };
+  try {
+    const closed = await Shift.closeShift(counted, null);
+    if (!closed) return;
+    if ($('se-print').checked) printReport(snapshot);
+    closeSubs();
+    const diff = Number(closed.cash_variance) || 0;
+    showNotice({ title: 'Shift closed', message: `Total sales: ${money(closed.totals?.total_sales)} ${Currency.code}\nExpected cash: ${money(closed.expected_cash)}\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${Currency.code}` });
+    await refresh();
+  } catch (err) {
+    UI.alert(err.message || String(err));
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+
+async function saveAction() {
+  const btn = $('btn-save-cash-action');
+  const type = $('cash-action-type').value;
+  const amountEl = $('inp-cash-action-amount');
+  const noteEl = $('inp-cash-action-note');
+  const amount = parseFloat(amountEl.value);
+  if (!Shift.state.shift) return UI.alert('Start a shift before recording cash movements.');
+  if (!navigator.onLine || !supabase) return UI.alert('Recording cash in/out needs an internet connection.');
+  if (Number.isNaN(amount) || amount <= 0) return UI.alert('Enter an amount greater than 0.');
+  if (type === 'out' && !noteEl.value.trim()) return UI.alert('Add a reason for the cash out.');
+  btn.disabled = true; btn.textContent = 'SAVING...';
+  try {
+    const { error } = await supabase.from('cash_transactions').insert([{
+      id: crypto.randomUUID(), shop_id: Auth.currentShop.id, cashier_id: Auth.currentUser.id,
+      action_type: type, amount, note: noteEl.value.trim() || null, created_at: new Date().toISOString(),
+    }]);
+    if (error) throw error;
+    amountEl.value = ''; noteEl.value = '';
+    await refresh();
+  } catch (err) {
+    UI.alert('Could not record cash transaction: ' + (err.message || err));
+  } finally {
+    btn.disabled = false; btn.textContent = 'RECORD CASH TRANSACTION';
+  }
+}
+
+async function openHistory() {
+  openSub('screen-shift-history');
+  const box = $('sh-list');
+  box.innerHTML = '<p class="cm-empty">Loading...</p>';
+  if (!navigator.onLine || !supabase) { box.innerHTML = '<p class="cm-empty">Connect to the internet to see shift history.</p>'; return; }
+  try {
+    const { data, error } = await supabase.from('shifts').select('*').eq('shop_id', Auth.currentShop.id)
+      .order('opened_at', { ascending: false }).limit(30);
+    if (error) throw error;
+    box.innerHTML = (data || []).length ? data.map((x) => {
+      const open = !x.closed_at;
+      const v = Number(x.cash_variance);
+      return `<div class="cm-card" style="margin-bottom:10px;">
+        <div class="cm-row cm-strong"><span>${esc(fmtDateTime(x.opened_at))}</span><span style="color:${open ? '#166534' : '#64748b'};">${open ? 'OPEN' : 'CLOSED'}</span></div>
+        ${x.opened_by_name ? row('Opened by', x.opened_by_name) : ''}
+        ${x.closed_at ? row('Closed', fmtDateTime(x.closed_at)) : ''}
+        ${x.opening_cash != null ? row('Starting cash', money(x.opening_cash)) : ''}
+        ${x.expected_cash != null ? row('Expected cash', money(x.expected_cash)) : ''}
+        ${x.actual_cash != null ? row('Actual cash', money(x.actual_cash)) : ''}
+        ${!Number.isNaN(v) && x.cash_variance != null ? row('Difference', (v > 0 ? '+' : '') + money(v)) : ''}
+      </div>`;
+    }).join('') : '<p class="cm-empty">No shifts found.</p>';
+  } catch (err) {
+    box.innerHTML = `<p class="cm-empty">Shift history is not available: ${esc(err.message || err)}</p>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Printable shift report
+// ---------------------------------------------------------------------------
+function printReport(rep) {
+  if (!rep) return UI.alert('Nothing to print: no shift is open.');
+  const w = String(Prefs.get().paperWidth) === '80' ? 80 : 58;
+  const r = (a, b, bold) => `<tr style="${bold ? 'font-weight:800;' : ''}"><td>${esc(a)}</td><td style="text-align:right;">${esc(b)}</td></tr>`;
+  const pay = (o) => Object.keys(o).filter((k) => o[k]).map((k) => r(methodLabel(k), money(o[k]))).join('') || r('None', '-');
+  const s = rep.shift;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Shift report</title>
+  <style>@page{size:${w}mm auto;margin:2mm}body{font-family:monospace;font-size:${w === 80 ? 13 : 11}px;width:${w - 6}mm;margin:0 auto;color:#000}
+  h3{text-align:center;margin:4px 0}h4{margin:10px 0 3px;border-bottom:1px dashed #000}table{width:100%;border-collapse:collapse}td{padding:1px 0}.c{text-align:center}</style></head><body>
+  <h3>${esc(Auth.currentShop?.name || 'Shift report')}</h3><div class="c">SHIFT REPORT</div>
+  <table>${r('Shift number', rep.number)}${r('Opened by', s.opened_by_name || '-')}${r('Opened', fmtDateTime(s.opened_at))}${r('Printed', fmtDateTime(new Date().toISOString()))}</table>
+  <h4>Cash drawer</h4><table>${r('Starting cash', money(rep.start))}${r('Cash sale', money(rep.cashSale))}${r('Advance payment', money(rep.advance))}${r('Cash credit settlements', money(rep.creditSettle))}${r('Cash refund', money(rep.cashRefund))}${r('Paid in', money(rep.paidIn))}${r('Paid out', money(rep.paidOut))}${r('Expected cash', money(rep.expected), true)}${rep.actual != null ? r('Actual cash', money(rep.actual)) + r('Difference', money(rep.actual - rep.expected), true) : ''}</table>
+  <h4>Sales summary</h4><table>${r('Gross sales', money(rep.gross), true)}${r('Refunds', money(rep.refunds))}${r('Discounts', money(rep.discounts))}${r('Credit note', money(rep.creditNote))}${r('Net sales', money(rep.net), true)}${r('Total tendered', money(rep.tendered), true)}</table>
+  <h4>Payment type wise sale</h4><table>${pay(rep.bySale)}</table>
+  <h4>Payment types wise refunds</h4><table>${pay(rep.byRefund)}</table>
+  </body></html>`;
+  printHtmlDoc(html);
+}
+
+// ---------------------------------------------------------------------------
+export const CashMgmt = {
+  refresh,
+  init() {
+    $('btn-cm-shift-end')?.addEventListener('click', openShiftEnd);
+    $('btn-cm-drawer')?.addEventListener('click', () => {
+      if (!Shift.state.shift) return UI.alert('Start a shift before recording cash movements.');
+      openSub('screen-drawer-txn');
+    });
+    $('btn-cm-history')?.addEventListener('click', openHistory);
+    $('btn-cm-print')?.addEventListener('click', () => printReport(report));
+    $('se-actual')?.addEventListener('input', updateDiff);
+    $('btn-se-run')?.addEventListener('click', runShiftEnd);
+    $('btn-save-cash-action')?.addEventListener('click', saveAction);
+    document.querySelectorAll('.btn-cm-sub-back').forEach((b) => b.addEventListener('click', closeSubs));
+    window.addEventListener('popstate', closeSubs);   // device back button leaves these screens too
+  },
+};

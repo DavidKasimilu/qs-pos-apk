@@ -79,11 +79,8 @@
     </div>
     <div class="splash-brand-center">
       <div style="display:flex; flex-direction:column; align-items:center; gap:16px;">
-        <img src="./assets/icon-192.png" alt="QuickSell Logo" style="width:114px; height:114px; object-fit:contain;" />
-        <div style="text-align:center;">
-          <h1 style="font-size:1.75rem; font-weight:800; color:var(--text-main); letter-spacing:-0.5px;">QuickSell</h1>
-          <span style="font-size:0.75rem; color:var(--primary-teal); font-weight:700; letter-spacing:2px; display:block; margin-top:2px;">POINT OF SALE</span>
-        </div>
+        <img src="./assets/splash-logo.png" alt="QuickSell Logo" style="width:min(240px, 62vw); height:auto; object-fit:contain;" />
+        <span style="font-size:0.75rem; color:var(--primary-teal); font-weight:700; letter-spacing:2px; display:block;">POINT OF SALE</span>
       </div>
     </div>
     <!-- Elevated button bar to beat mobile browser bottom nav bar -->
@@ -406,7 +403,11 @@
         <button type="button" class="icon-touch-btn btn-back-pos" aria-label="Back"><i data-lucide="arrow-left"></i></button>
         <button type="button" id="sales-title-btn" class="sales-title-btn"><span id="sales-title">Past receipts</span><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg></button>
       </div>
-      <button type="button" class="icon-touch-btn" id="btn-receipts-date" aria-label="Pick a date" style="color:#fff;"><i data-lucide="calendar-days"></i></button>
+      <div class="appbar-actions">
+        <button type="button" class="icon-touch-btn" id="btn-receipts-date" aria-label="Pick a date" style="color:#fff;"><i data-lucide="calendar-days"></i></button>
+        <button type="button" class="icon-touch-btn hidden" id="btn-cm-history" aria-label="Shift history" style="color:#fff;"><i data-lucide="history"></i></button>
+        <button type="button" class="icon-touch-btn hidden" id="btn-cm-print" aria-label="Print shift report" style="color:#fff;"><i data-lucide="printer"></i></button>
+      </div>
       <input type="date" id="inp-receipt-date" tabindex="-1" aria-hidden="true" style="position:absolute; right:10px; top:44px; width:1px; height:1px; opacity:0; pointer-events:none;" />
     </header>
     <div id="sales-title-menu" class="pop-menu hidden" style="left:44px; top:52px;">
@@ -427,37 +428,68 @@
     </div>
 
     <!-- Tab 2: Cash Management -->
-    <div id="tab-sales-cash" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:16px;">
-      <div style="background:var(--primary-teal-light); padding:16px; border-radius:8px; margin-bottom:16px;">
-        <span style="font-size:0.8rem; color:var(--primary-teal-dark); font-weight:700;">CURRENT SHIFT BALANCE</span>
-        <h2 id="lbl-shift-drawer-cash" style="font-size:1.8rem; color:var(--primary-teal-deep); margin-top:4px;">0.00 KES</h2>
-        <div id="cash-breakdown" style="margin-top:10px; font-size:0.8rem; color:var(--primary-teal-dark);"></div>
+    <div id="tab-sales-cash" class="tab-content hidden cm-page" style="flex:1; overflow-y:auto;">
+      <div class="cm-actions">
+        <button type="button" class="cm-outline-btn" id="btn-cm-shift-end">Shift end</button>
+        <button type="button" class="cm-outline-btn" id="btn-cm-drawer">Drawer transaction</button>
       </div>
-      <div class="form-underline-group">
-        <label>Action Type</label>
-        <div class="underline-input-wrap">
-          <select id="cash-action-type">
-            <option value="in">Cash In / Opening Float</option>
-            <option value="out">Cash Out / Drop</option>
-          </select>
-        </div>
-      </div>
-      <div class="form-underline-group">
-        <label>Amount (KES)</label>
-        <div class="underline-input-wrap">
-          <input type="number" step="0.01" id="inp-cash-action-amount" placeholder="0.00" />
-        </div>
-      </div>
-      <div class="form-underline-group">
-        <label>Reason / Note</label>
-        <div class="underline-input-wrap">
-          <input type="text" id="inp-cash-action-note" placeholder="e.g. Morning float, Bank drop" />
-        </div>
-      </div>
-      <button type="button" class="btn-primary-blue" id="btn-save-cash-action">RECORD CASH TRANSACTION</button>
-      <div style="font-size:0.75rem; font-weight:800; color:var(--primary-teal); letter-spacing:.06em; margin:20px 0 6px;">CASH ENTRIES THIS SHIFT</div>
-      <div id="cash-entries-list"></div>
+      <div id="cm-body"></div>
     </div>
+  </section>
+
+  <!-- Cash management sub screens -->
+  <section id="screen-shift-end" class="screen hidden" style="z-index:20;">
+    <header class="pos-top-appbar">
+      <div class="m-bar-left"><button type="button" class="icon-touch-btn btn-cm-sub-back" aria-label="Back"><i data-lucide="arrow-left"></i></button><h3>Shift end</h3></div>
+    </header>
+    <div class="cm-page" style="flex:1; overflow-y:auto;">
+      <div class="cm-card cm-form">
+        <div class="cm-frow"><label>Expected cash amount</label><span id="se-expected" class="cm-fval cm-muted">0.00</span></div>
+        <div class="cm-frow"><label for="se-actual">Actual cash amount</label><input type="number" inputmode="decimal" min="0" step="0.01" id="se-actual" placeholder="0.00" /></div>
+        <div class="cm-frow"><label>Difference</label><span id="se-diff" class="cm-fval cm-muted">0.00</span></div>
+        <label class="cm-check"><span>Print report</span><input type="checkbox" id="se-print" checked /></label>
+        <button type="button" class="btn-primary-blue cm-run" id="btn-se-run">RUN SHIFT END PROCESS</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-drawer-txn" class="screen hidden" style="z-index:20;">
+    <header class="pos-top-appbar">
+      <div class="m-bar-left"><button type="button" class="icon-touch-btn btn-cm-sub-back" aria-label="Back"><i data-lucide="arrow-left"></i></button><h3>Drawer transaction</h3></div>
+    </header>
+    <div class="cm-page" style="flex:1; overflow-y:auto;">
+      <div class="cm-card" style="padding:16px;">
+        <div class="form-underline-group">
+          <label>Action Type</label>
+          <div class="underline-input-wrap">
+            <select id="cash-action-type">
+              <option value="in">Paid in / Opening Float</option>
+              <option value="out">Paid out / Drop</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-underline-group">
+          <label>Amount (KES)</label>
+          <div class="underline-input-wrap"><input type="number" step="0.01" id="inp-cash-action-amount" placeholder="0.00" /></div>
+        </div>
+        <div class="form-underline-group">
+          <label>Reason / Note</label>
+          <div class="underline-input-wrap"><input type="text" id="inp-cash-action-note" placeholder="e.g. Morning float, Bank drop" /></div>
+        </div>
+        <button type="button" class="btn-primary-blue" id="btn-save-cash-action">RECORD CASH TRANSACTION</button>
+      </div>
+      <div class="cm-card" style="padding:8px 16px 12px;">
+        <h4 style="padding-left:0;">Entries this shift</h4>
+        <div id="cash-entries-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-shift-history" class="screen hidden" style="z-index:20;">
+    <header class="pos-top-appbar">
+      <div class="m-bar-left"><button type="button" class="icon-touch-btn btn-cm-sub-back" aria-label="Back"><i data-lucide="arrow-left"></i></button><h3>Shift history</h3></div>
+    </header>
+    <div class="cm-page" id="sh-list" style="flex:1; overflow-y:auto;"></div>
   </section>
 
   <!-- ===================================================================== -->

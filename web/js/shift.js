@@ -221,7 +221,7 @@ export const Shift = {
     if (pill && pill.parentNode) pill.parentNode.insertBefore(strip, pill);
     else document.body.appendChild(strip);
 
-    // 3) menu entries: 3-dot menu + side drawer
+    // 3) menu entry: 3-dot menu (the side drawer no longer has a Shift entry; shift end lives in Cash management)
     const overflow = document.getElementById('overflow-popup');
     const lockItem = document.getElementById('opt-lock-terminal');
     if (overflow && lockItem && !document.getElementById('opt-shift')) {
@@ -233,23 +233,6 @@ export const Shift = {
       item.onclick = (e) => { e.preventDefault(); overflow.classList.add('hidden'); this.openModal(); };
       overflow.insertBefore(item, lockItem);
       if (window.lucide) window.lucide.createIcons({ root: overflow });
-    }
-
-    const backofficeLink = document.getElementById('link-goto-backoffice');
-    if (backofficeLink && !document.getElementById('link-open-shift')) {
-      const link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'drawer-link';
-      link.id = 'link-open-shift';
-      link.innerHTML = '<i data-lucide="clock" style="width:18px; height:18px;"></i><span>Shift</span>';
-      link.onclick = (e) => {
-        e.preventDefault();
-        document.getElementById('side-drawer')?.classList.remove('active');
-        document.getElementById('drawer-backdrop')?.classList.remove('active');
-        this.openModal();
-      };
-      backofficeLink.parentNode.insertBefore(link, backofficeLink);
-      if (window.lucide) window.lucide.createIcons({ root: link });
     }
 
     window.addEventListener('qs:need-shift', () => this.render());
