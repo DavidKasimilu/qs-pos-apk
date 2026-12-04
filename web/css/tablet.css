@@ -153,11 +153,39 @@ html.tablet-wide #screen-products > .m-tabs { grid-column: 1; grid-row: 4; flex-
 html.tablet-wide #screen-products > #tab-prod-items,
 html.tablet-wide #screen-products > #tab-prod-categories { grid-column: 2; grid-row: 4; width: 100%; max-width: 680px; margin: 0 auto; }
 
-/* ---- customer, add customer, item options: a panel from the right, not a full page ---- */
+/* ---- customer, add customer, item options: a panel from the right, not a full page ----
+   (left:auto alone docks left without an explicit right:0 - pin it to the right edge) */
 html.tablet-wide #modal-customer,
 html.tablet-wide #modal-add-customer,
 html.tablet-wide #modal-item-customizer,
-html.tablet-wide #screen-receipt-view { left: auto; width: min(520px, 48vw); box-shadow: -10px 0 34px rgba(15, 23, 42, 0.28); }
+html.tablet-wide #screen-receipt-view { left: auto; right: 0; width: min(520px, 48vw); box-shadow: -10px 0 34px rgba(15, 23, 42, 0.28); }
+
+/* Manage Sales (tablet): once a receipt is opened it is moved into #screen-sales as a
+   real third column - nav | list | receipt - instead of floating over the list. */
+html.tablet-wide #screen-sales > #screen-receipt-view {
+  position: static; width: auto; height: auto; box-shadow: none;
+  grid-column: 3; grid-row: 2; border-left: 1px solid #e5e7eb;
+}
+html.tablet-wide #screen-sales:not(.hidden):has(> #screen-receipt-view:not(.hidden)) {
+  grid-template-columns: 230px minmax(340px, 480px) minmax(0, 1fr);
+}
+html.tablet-wide #screen-sales > #tab-sales-receipts,
+html.tablet-wide #screen-sales > #tab-sales-refunds { max-width: none; margin: 0; }
+html.tablet-wide #screen-sales > #screen-receipt-view .pos-top-appbar {
+  position: static; background: #fff; color: var(--text-main); border-bottom: 1px solid #e5e7eb; box-shadow: none;
+}
+html.tablet-wide #screen-sales > #screen-receipt-view .pos-top-appbar i,
+html.tablet-wide #screen-sales > #screen-receipt-view .pos-top-appbar svg,
+html.tablet-wide #screen-sales > #screen-receipt-view .pos-top-appbar h3,
+html.tablet-wide #screen-sales > #screen-receipt-view .pos-top-appbar button { color: var(--text-main) !important; }
+html.tablet-wide #screen-sales > #screen-receipt-view .m-bar-action { color: var(--primary-teal) !important; }
+/* it's a docked column, not a stacked page - there is nothing to go "back" from */
+html.tablet-wide #screen-sales > #screen-receipt-view #btn-rv-back { display: none; }
+html.tablet-wide #screen-sales > #screen-receipt-view .pos-top-appbar > div:first-child { padding-left: 20px; }
+
+/* Past receipts / refunds rows: the currently open receipt stays highlighted */
+.rc-row.selected { background: #e3e8fb; }
+.rc-row.selected:active { background: #e3e8fb; }
 
 /* ==========================================================================
    Sales flow on phones: View Items, item badges, payment with change

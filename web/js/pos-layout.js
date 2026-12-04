@@ -276,6 +276,31 @@ function buildPaymentTicket() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Manage Sales (tablet): the receipt detail becomes a real third grid column
+// (nav | list | receipt) instead of a panel floating over the list, so it
+// stays docked next to Past receipts / Refunds. Moved back out to its normal
+// place (top-level, full-screen overlay) for every other use - e.g. a receipt
+// opened from a customer's purchase history, or on phones.
+// ---------------------------------------------------------------------------
+let rvHome = null; // { parent, next } for #screen-receipt-view's normal position
+
+function placeReceiptForSales(into) {
+  const rv = $('screen-receipt-view');
+  const sales = $('screen-sales');
+  if (!rv || !sales) return;
+  if (into) {
+    if (rv.parentElement !== sales) {
+      rvHome = { parent: rv.parentElement, next: rv.nextSibling };
+      sales.appendChild(rv);
+    }
+  } else if (rv.parentElement === sales) {
+    const home = rvHome || { parent: document.body, next: null };
+    home.parent.insertBefore(rv, home.next && home.next.parentNode === home.parent ? home.next : null);
+    rvHome = null;
+  }
+}
+
 function buildSideMenus() {
   // Manage Sales: left menu
   const sales = $('screen-sales');
@@ -349,4 +374,5 @@ export const PosLayout = {
   paint: paintAllTickets,
   markQuantities,
   syncCategories,
+  placeReceiptForSales,
 };

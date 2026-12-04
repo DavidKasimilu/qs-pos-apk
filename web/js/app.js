@@ -462,8 +462,14 @@ function bindNavigationEvents() {
   document.querySelectorAll('.btn-back-pos').forEach((btn) => {
     btn.onclick = (e) => {
       e.preventDefault();
-      if (btn.closest('#screen-sales')) Router.navigate('sales-hub');
-      else Router.navigate('pos');
+      if (btn.closest('#screen-sales')) {
+        // Tablets go straight into Past receipts (see the drawer's Manage Sales handler below)
+        // and never visit the hub, so back from here should return to the till, not to it.
+        if (isTabletWide()) { PosLayout.placeReceiptForSales(false); Router.navigate('pos'); }
+        else Router.navigate('sales-hub');
+      } else {
+        Router.navigate('pos');
+      }
     };
   });
 
@@ -662,9 +668,16 @@ function bindDrawerModules() {
       const target = link.dataset.nav;
       if (!menuRight(NAV_RIGHT[target] || '')) return;
 
+      // Leaving Manage Sales for another section: undock the receipt panel (it re-docks
+      // itself the next time a receipt is opened from the sales screen).
+      if (target !== 'sales') PosLayout.placeReceiptForSales(false);
+
       if (target === 'pos') Router.navigate('pos');
       else if (target === 'sales') {
-        Router.navigate('sales-hub');
+        // Tablets: skip the Past receipts / Cash management picker and open straight
+        // into Past receipts, with the latest receipt already shown (see loadPastReceipts).
+        if (isTabletWide()) { Router.navigate('sales'); showSalesTab('receipts'); }
+        else Router.navigate('sales-hub');
       }
       else if (target === 'products') {
         Router.navigate('products');
@@ -752,7 +765,12 @@ let receiptQuery = '';
 const employeeNames = new Map();
 let currentView = null;    // { order, items, payments }
 let currentSalesTab = 'receipts';
+let openReceiptId = null;  // id of the receipt currently shown in the detail panel (tablet: Manage Sales)
 const isRefundStatus = (s) => /refund|return/i.test(String(s || ''));
+const isTabletWide = () => document.documentElement.classList.contains('tablet-wide');
+// true once Manage Sales has been entered on a tablet: Past receipts / Refunds keep the
+// opened receipt docked beside the list instead of as a full-screen overlay
+const salesDetailDocked = () => isTabletWide() && Router.current === 'sales';
 
 // What the signed-in role may do with a receipt (Roles & permissions in the back office).
 function canDeleteReceipt() {
@@ -783,8 +801,9 @@ function renderReceiptList() {
     const day = dayLabel(t);
     const head = day !== lastDay ? `<div class="rc-day">${escHtml(day)}</div>` : '';
     lastDay = day;
+    const sel = salesDetailDocked() && String(r.id) === String(openReceiptId) ? ' selected' : '';
     return `${head}
-      <div class="rc-row receipt-row" data-receipt-id="${escHtml(r.id)}">
+      <div class="rc-row receipt-row${sel}" data-receipt-id="${escHtml(r.id)}">
         <div class="rc-no">Receipt: ${escHtml(r.receipt_no)}${receiptsOffline ? ' (offline)' : ''}</div>
         <div class="rc-amt">${fmtMoney(r.total)}<div class="rc-time">${t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div>
       </div>`;
@@ -826,6 +845,14 @@ async function loadPastReceipts() {
   receiptRows = rows;
   rows.forEach((r) => receiptCache.set(String(r.id), r));
   renderReceiptList();
+
+  // Manage Sales on a tablet: keep a receipt open beside the list at all times -
+  // the one already open if it is still in view, otherwise the latest receipt.
+  if (salesDetailDocked() && currentSalesTab === 'receipts') {
+    const stillThere = openReceiptId && rows.some((r) => String(r.id) === String(openReceiptId));
+    if (rows.length) await openReceiptView(stillThere ? openReceiptId : rows[0].id);
+    else closeReceiptView();
+  }
 }
 
 // -------------------------------------------------------------------------
@@ -862,8 +889,9 @@ function renderRefundList() {
     const head = day !== lastDay ? `<div class="rc-day">${escHtml(day)}</div>` : '';
     lastDay = day;
     const ref = parseRefundRef(r.receipt_no);
+    const sel = salesDetailDocked() && String(r.id) === String(openReceiptId) ? ' selected' : '';
     return `${head}
-      <div class="rc-row receipt-row" data-refund-id="${escHtml(r.id)}">
+      <div class="rc-row receipt-row${sel}" data-refund-id="${escHtml(r.id)}">
         <div><div class="rc-no">CR ID: ${escHtml(ref.tag || r.receipt_no)}${refundsOffline ? ' (offline)' : ''}</div><div class="rc-time">${ref.original ? '#' + escHtml(ref.original) : ''}</div></div>
         <div class="rc-amt">${fmtMoney(r.total)}<div class="rc-time">${t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div>
       </div>`;
@@ -904,6 +932,12 @@ async function loadRefunds() {
   refundRows = rows;
   rows.forEach((r) => { refundCache.set(String(r.id), r); receiptCache.set(String(r.id), r); }); // openReceiptView reads from receiptCache
   renderRefundList();
+
+  if (salesDetailDocked() && currentSalesTab === 'refunds') {
+    const stillThere = openReceiptId && rows.some((r) => String(r.id) === String(openReceiptId));
+    if (rows.length) await openReceiptView(stillThere ? openReceiptId : rows[0].id);
+    else closeReceiptView();
+  }
 }
 
 async function employeeName(order) {
@@ -923,6 +957,10 @@ async function employeeName(order) {
 async function openReceiptView(orderId) {
   const order = receiptCache.get(String(orderId));
   if (!order) return;
+  openReceiptId = String(orderId);
+  // Manage Sales on a tablet: dock the receipt beside the list instead of a full-screen overlay.
+  // Any other caller (e.g. a receipt opened from a customer's purchase history) gets the normal overlay.
+  PosLayout.placeReceiptForSales(salesDetailDocked());
 
   let items = Array.isArray(order.items) ? order.items : null;
   let payments = Array.isArray(order.payments) ? order.payments : null;
@@ -991,6 +1029,20 @@ async function openReceiptView(orderId) {
   document.getElementById('rv-delete-btn').classList.toggle('hidden', !canDeleteReceipt());
   document.getElementById('rv-menu').classList.add('hidden');
   document.getElementById('screen-receipt-view').classList.remove('hidden');
+  document.querySelectorAll('.receipt-row').forEach((el) => {
+    const id = el.dataset.receiptId ?? el.dataset.refundId;
+    el.classList.toggle('selected', salesDetailDocked() && id === openReceiptId);
+  });
+}
+
+// Closes the receipt detail panel: a full overlay on phones, the docked third
+// column of Manage Sales on tablets (see openReceiptView / placeReceiptForSales).
+function closeReceiptView() {
+  openReceiptId = null;
+  const rv = document.getElementById('screen-receipt-view');
+  rv.classList.add('hidden');
+  rv.style.zIndex = '';
+  document.querySelectorAll('.receipt-row.selected').forEach((el) => el.classList.remove('selected'));
 }
 
 // a receipt tapped in a customer's purchase history: show it above the customer screens
@@ -1023,7 +1075,7 @@ async function deleteCurrentReceipt() {
     await IDB.removeOfflineOrder(order.id);
   } catch (e) { /* ignore */ }
   receiptCache.delete(String(order.id));
-  document.getElementById('screen-receipt-view').classList.add('hidden');
+  closeReceiptView();
   UI.toast('Receipt deleted');
   if (isRefundStatus(order.order_status)) loadRefunds(); else loadPastReceipts();
 }
@@ -1038,14 +1090,14 @@ function showSalesTab(tab) {
   document.getElementById('btn-cm-print').classList.toggle('hidden', tab === 'receipts');
   document.querySelectorAll('#screen-sales .tab-content').forEach((c) => c.classList.add('hidden'));
   document.getElementById(`tab-sales-${tab}`).classList.remove('hidden');
-  if (tab === 'cash') refreshCashTab();
+  if (tab === 'cash') { closeReceiptView(); refreshCashTab(); }
   else if (tab === 'refunds') loadRefunds();
   else loadPastReceipts();
 }
 
 function bindReceiptScreens() {
   const menu = document.getElementById('rv-menu');
-  document.getElementById('btn-rv-back').onclick = () => { menu.classList.add('hidden'); const rv = document.getElementById('screen-receipt-view'); rv.classList.add('hidden'); rv.style.zIndex = ''; };
+  document.getElementById('btn-rv-back').onclick = () => { menu.classList.add('hidden'); closeReceiptView(); };
   document.getElementById('btn-rv-menu').onclick = (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); };
   document.getElementById('btn-rv-refund').onclick = () => {
     menu.classList.add('hidden');
@@ -1167,7 +1219,7 @@ function openRefundSelect(view) {
   document.getElementById('rf-receipt-label').textContent = `Receipt: ${view.order.receipt_no}`;
   renderRefundSelectRows();
   updateRefundTotals();
-  document.getElementById('screen-receipt-view').classList.add('hidden');
+  closeReceiptView();
   document.getElementById('screen-refund-select').classList.remove('hidden');
 }
 
@@ -1286,7 +1338,7 @@ async function commitRefundTransaction() {
 function bindRefundSelectScreen() {
   document.getElementById('btn-rf-back').onclick = () => {
     document.getElementById('screen-refund-select').classList.add('hidden');
-    document.getElementById('screen-receipt-view').classList.remove('hidden');
+    openReceiptView(refundSource.order.id);
   };
   document.getElementById('btn-rf-submit').onclick = async () => {
     const amt = refundTotalSoFar();
