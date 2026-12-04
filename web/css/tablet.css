@@ -142,7 +142,7 @@ html.tablet-wide #tb-sales-nav { display: flex; flex-direction: column; grid-col
 html.tablet-wide #screen-sales > .tab-content { grid-column: 2; grid-row: 2; width: 100%; max-width: 760px; margin: 0 auto; background: #fff; }
 html.tablet-wide #sales-title-btn { pointer-events: none; }
 html.tablet-wide #sales-title-btn svg { display: none; }
-.tb-side-nav button, html.tablet-wide .m-tabs .m-tab { display: block; width: 100%; text-align: left; padding: 17px 20px; background: none; border: none; border-bottom: 1px solid #eef0f3; font-size: 0.98rem; color: var(--text-main); cursor: pointer; }
+.tb-side-nav button, html.tablet-wide .m-tabs .m-tab { display: block; flex: 0 0 auto; width: 100%; text-align: left; padding: 17px 20px; background: none; border: none; border-bottom: 1px solid #eef0f3; font-size: 0.98rem; color: var(--text-main); cursor: pointer; }
 .tb-side-nav button.active, html.tablet-wide .m-tabs .m-tab.active { color: var(--primary-teal); font-weight: 600; background: var(--primary-teal-light, #f0fdfa); box-shadow: inset 3px 0 0 var(--primary-teal); }
 
 html.tablet-wide #screen-products:not(.hidden) { display: grid; grid-template-columns: 230px minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr); }
