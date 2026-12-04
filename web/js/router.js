@@ -39,6 +39,7 @@ export const Router = {
   },
 
   renderView(viewName) {
+    const previous = this.current;
     this.current = viewName;
     Object.keys(this.screens).forEach((key) => {
       const el = this.screens[key];
@@ -53,5 +54,8 @@ export const Router = {
     if (window.lucide) {
       window.lucide.createIcons();
     }
+
+    // Let overlays that live outside the router (e.g. the receipt view) dismiss themselves
+    window.dispatchEvent(new CustomEvent('qs:view-changed', { detail: { view: viewName, previous } }));
   },
 };

@@ -193,7 +193,7 @@ window.QS_onBack = function () {
   const sheet = document.querySelector('.m-sheet-backdrop');                            // photo / category sheets
   if (sheet) { sheet.click(); return true; }
   const rvShown = document.getElementById('screen-receipt-view');                       // a receipt opened from a customer's history
-  if (rvShown && !rvShown.classList.contains('hidden') && rvShown.style.zIndex) { document.getElementById('btn-rv-back')?.click(); return true; }
+  if (rvShown && !rvShown.classList.contains('hidden') && (rvShown.style.zIndex || rvShown.parentElement?.id !== 'screen-sales')) { document.getElementById('btn-rv-back')?.click(); return true; }
   const sale = [
     ['screen-paid', null], ['modal-add-customer', 'cf-back'], ['modal-customer-history', 'ch-back'], ['modal-customer-profile', 'cp-close'], ['modal-customer', 'btn-close-customer'],
     ['screen-split', 'btn-split-back'], ['screen-payment', 'btn-pay-back'],
@@ -1044,6 +1044,13 @@ function closeReceiptView() {
   rv.style.zIndex = '';
   document.querySelectorAll('.receipt-row.selected').forEach((el) => el.classList.remove('selected'));
 }
+
+// #screen-receipt-view is an overlay outside the Router's screen list, so switching screens
+// (drawer, back button, browser history) would leave it floating on top. Close it whenever
+// the active view changes to anything other than Manage Sales.
+window.addEventListener('qs:view-changed', (e) => {
+  if (e.detail?.view !== 'sales') closeReceiptView();
+});
 
 // a receipt tapped in a customer's purchase history: show it above the customer screens
 window.addEventListener('qs:open-receipt', async (e) => {
