@@ -8,6 +8,7 @@ const METHODS = { cash: 'Cash', mpesa: 'Mobile Money', card: 'Card' };
 const money = (n) => Currency.fmt(n);
 const when = (o) => new Date(o.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const shopName = () => Auth.currentShop?.name || 'QuickSell POS';
+const custAddr = (c) => [c?.address, c?.city].map((s) => String(s || '').trim()).filter(Boolean).join(', ');
 const methodLabel = (p) => METHODS[p.payment_method] || String(p.payment_method || '').toUpperCase();
 
 // ---------- Text (chat apps: proportional font, so no column alignment) ----------
@@ -16,9 +17,17 @@ export function receiptText(order, items, payments) {
   L.push(`*${shopName()}*`);
   L.push(`Receipt ${order.receipt_no}`);
   L.push(when(order));
+  const c = order.customer && order.customer.name ? order.customer : null;
+  if (c) {
+    L.push(`Customer: ${c.name}`);
+    if (c.phone) L.push(`Phone: ${c.phone}`);
+    if (custAddr(c)) L.push(`Address: ${custAddr(c)}`);
+    if (c.email) L.push(`Email: ${c.email}`);
+  }
   L.push('');
   (items || []).forEach((i) => {
     L.push(`${i.product_name || 'Item'}`);
+    if (i.remark) L.push(`  Remark: ${i.remark}`);
     L.push(`  ${Number(i.quantity)} x ${money(i.unit_price)} = ${money(i.total ?? Number(i.quantity) * Number(i.unit_price))}`);
   });
   L.push('');
@@ -49,9 +58,17 @@ export function receiptPdfLines(order, items, payments) {
   L.push(rule);
   L.push(lr('Receipt', order.receipt_no));
   L.push(lr('Date', new Date(order.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })));
+  const c = order.customer && order.customer.name ? order.customer : null;
+  if (c) {
+    wrap(`Customer: ${c.name}`).forEach((l) => L.push(l));
+    if (c.phone) L.push(lr('Phone', c.phone));
+    if (custAddr(c)) wrap(`Address: ${custAddr(c)}`).forEach((l) => L.push(l));
+    if (c.email) wrap(`Email: ${c.email}`).forEach((l) => L.push(l));
+  }
   L.push(rule);
   (items || []).forEach((i) => {
     wrap(i.product_name || 'Item').forEach((l) => L.push(l));
+    if (i.remark) wrap(`Remark: ${i.remark}`).forEach((l) => L.push(l));
     L.push(lr(`${Number(i.quantity)} x ${money(i.unit_price)}`, money(i.total ?? Number(i.quantity) * Number(i.unit_price))));
   });
   L.push(rule);

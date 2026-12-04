@@ -17,6 +17,12 @@ export const Cart = {
     this.notifyUpdate();
   },
 
+  // attach (or, with null, remove) the customer of the current ticket
+  setCustomer(customer) {
+    this.selectedCustomer = customer || null;
+    this.notifyUpdate();
+  },
+
   addItem(product, quantity = 1, customPrice = null, discountVal = 0, discountType = 'pct', remark = '') {
     // No open shift => nothing can be sold (the database enforces this too)
     if (window.__qsSalesBlocked) {

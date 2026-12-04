@@ -48,6 +48,7 @@ function ticketHtml(editable) {
   const lines = Cart.items.map((it, i) => `
     <div class="tk-line ${editable ? 'editable' : ''}" data-i="${i}">
       <div class="tk-name"><span>${esc(it.name)}</span> <span class="tk-x">x ${esc(Number(it.quantity.toFixed(2)))}</span>${editable ? '<i data-lucide="pencil"></i>' : ''}
+        ${it.remark ? `<div class="tk-remark">Remark: ${esc(it.remark)}</div>` : ''}
         ${it.discountAmount ? `<div class="tk-note">Discount ${esc(fmt(it.discountAmount))}</div>` : ''}</div>
       <div class="tk-amt">${esc(fmt(it.unitPrice * it.quantity))}</div>
     </div>`).join('');

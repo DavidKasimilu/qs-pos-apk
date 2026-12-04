@@ -11,6 +11,7 @@ import { Prefs, Device } from './prefs.js';
 import { printReceipt, printTestReceipt, printHtmlDoc } from './receipt.js';
 import { Checkout } from './checkout.js';
 import { openShareDialog } from './share.js';
+import { Customers } from './customers.js';
 import { UI } from './ui.js';
 import { StaffCache } from './staff-cache.js';
 import { Terminal } from './terminal.js';
@@ -189,9 +190,14 @@ window.QS_onBack = function () {
   const dialogOpen = document.querySelector('.qs-dialog-backdrop');                       // info / choice dialogs
   if (dialogOpen) { dialogOpen.click(); return true; }                                  // choice / info dialogs close; alerts wait for OK
   // sale pages that open on top of the sales screen, topmost first
+  const sheet = document.querySelector('.m-sheet-backdrop');                            // photo / category sheets
+  if (sheet) { sheet.click(); return true; }
+  const rvShown = document.getElementById('screen-receipt-view');                       // a receipt opened from a customer's history
+  if (rvShown && !rvShown.classList.contains('hidden') && rvShown.style.zIndex) { document.getElementById('btn-rv-back')?.click(); return true; }
   const sale = [
-    ['screen-paid', null], ['screen-split', 'btn-split-back'], ['screen-payment', 'btn-pay-back'],
-    ['modal-item-customizer', 'btn-close-customizer'], ['modal-customer', 'btn-close-customer'], ['screen-ticket', 'vt-back'],
+    ['screen-paid', null], ['modal-add-customer', 'cf-back'], ['modal-customer-history', 'ch-back'], ['modal-customer-profile', 'cp-close'], ['modal-customer', 'btn-close-customer'],
+    ['screen-split', 'btn-split-back'], ['screen-payment', 'btn-pay-back'],
+    ['modal-item-customizer', 'btn-close-customizer'], ['screen-ticket', 'vt-back'],
   ];
   for (const [id, closeId] of sale) {
     const el = document.getElementById(id);
@@ -418,13 +424,7 @@ function bindLiveSyncEvents() {
     }
   });
 
-  window.addEventListener('customers-updated', () => {
-    const modalCust = document.getElementById('modal-customer');
-    if (modalCust && !modalCust.classList.contains('hidden')) {
-      const searchCustInput = document.getElementById('inp-search-customer');
-      renderCustomerList(searchCustInput ? searchCustInput.value.toLowerCase().trim() : '');
-    }
-  });
+  window.addEventListener('customers-updated', () => { Customers.refresh(); });
 }
 
 // =========================================================================
@@ -641,179 +641,6 @@ function renderProductRows(items) {
 
   // rows are rebuilt on every category / search / favourites change: put the ticket quantity badges back
   PosLayout.markQuantities();
-}
-
-// =========================================================================
-// Customer Management (Add, Edit, Delete)
-// =========================================================================
-function bindCustomerModalActions() {
-  const modalAddCust = document.getElementById('modal-add-customer');
-
-  document.getElementById('btn-show-add-customer').onclick = () => {
-    document.getElementById('cust-edit-id').value = '';
-    document.getElementById('lbl-modal-customer-title').textContent = 'Add New Customer';
-    document.getElementById('cust-code').value = 'CUST-' + Math.floor(1000 + Math.random() * 9000);
-    document.getElementById('cust-firstname').value = '';
-    document.getElementById('cust-lastname').value = '';
-    document.getElementById('cust-email').value = '';
-    document.getElementById('cust-phone').value = '';
-    document.getElementById('cust-address').value = '';
-    document.getElementById('cust-city').value = '';
-    document.getElementById('cust-region').value = '';
-    document.getElementById('cust-postal').value = '';
-    modalAddCust.classList.remove('hidden');
-    if (window.lucide) window.lucide.createIcons({ root: modalAddCust });
-  };
-
-  document.getElementById('btn-close-add-customer').onclick = () => {
-    modalAddCust.classList.add('hidden');
-  };
-
-  document.getElementById('btn-save-customer').onclick = async (e) => {
-    e.preventDefault();
-    const editId = document.getElementById('cust-edit-id').value;
-    const firstName = document.getElementById('cust-firstname').value.trim();
-    const lastName = document.getElementById('cust-lastname').value.trim();
-    const phone = document.getElementById('cust-phone').value.trim();
-
-    if (!firstName || !phone) {
-      UI.alert('First name and phone number are required.');
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const custId = editId || crypto.randomUUID();
-
-    const custObj = {
-      id: custId,
-      shop_id: Auth.currentShop?.id,
-      customer_code: document.getElementById('cust-code').value,
-      name: `${firstName} ${lastName}`.trim(),
-      first_name: firstName,
-      last_name: lastName,
-      email: document.getElementById('cust-email').value.trim() || null,
-      phone: phone,
-      address: document.getElementById('cust-address').value.trim(),
-      city: document.getElementById('cust-city').value.trim(),
-      region: document.getElementById('cust-region').value.trim(),
-      postal_code: document.getElementById('cust-postal').value.trim(),
-      country: document.getElementById('cust-country').value || 'Kenya',
-      updated_at: nowIso
-    };
-
-    if (!editId) {
-      custObj.created_at = nowIso;
-      custObj.loyalty_points = 0;
-      custObj.outstanding_balance = 0;
-    }
-
-    try {
-      if (navigator.onLine && supabase) {
-        const { error } = await supabase.from('customers').upsert([custObj]);
-        if (error) throw error;
-      } else {
-        await IDB.queueOutbox(editId ? 'UPDATE_CUSTOMER' : 'CREATE_CUSTOMER', custObj);
-      }
-      await IDB.putItem('cached_customers', custObj);
-      UI.alert(editId ? 'Customer updated!' : 'Customer saved!');
-      modalAddCust.classList.add('hidden');
-      renderCustomerList();
-    } catch (err) {
-      console.warn('[Customer] Operation buffered:', err);
-      await IDB.queueOutbox(editId ? 'UPDATE_CUSTOMER' : 'CREATE_CUSTOMER', custObj);
-      await IDB.putItem('cached_customers', custObj);
-      UI.alert('Customer saved locally and queued for sync.');
-      modalAddCust.classList.add('hidden');
-      renderCustomerList();
-    }
-  };
-}
-
-async function renderCustomerList(filterText = '') {
-  const container = document.getElementById('customer-list-wrap');
-  let customers = await IDB.getCustomers();
-
-  if (filterText) {
-    customers = customers.filter((c) => 
-      (c.name && c.name.toLowerCase().includes(filterText)) ||
-      (c.phone && c.phone.includes(filterText))
-    );
-  }
-
-  if (!customers.length) {
-    container.innerHTML = `<p style="padding:24px; text-align:center; color:var(--text-muted); font-size:0.85rem;">No customers found. Click + ADD NEW CUSTOMER above.</p>`;
-    return;
-  }
-
-  container.innerHTML = customers.map((c) => `
-    <div class="product-list-row" data-cust-id="${c.id}" style="padding:12px 0;">
-      <div>
-        <strong style="color:var(--text-main); font-size:0.95rem;">${c.name}</strong>
-        <div style="font-size:0.75rem; color:var(--text-muted);">${c.phone || 'No phone'} | Code: ${c.customer_code || '-'}</div>
-      </div>
-      <div class="item-row-actions">
-        <button type="button" class="btn-outline-blue btn-select-cust" data-id="${c.id}" style="height:32px; font-size:0.75rem; padding:0 12px; margin-right:4px;">SELECT</button>
-        <button type="button" class="icon-touch-btn btn-edit-cust" data-id="${c.id}" aria-label="Edit Customer">
-          <i data-lucide="edit-3" style="width:16px; height:16px; color:var(--primary-teal);"></i>
-        </button>
-        <button type="button" class="icon-touch-btn btn-del-cust" data-id="${c.id}" aria-label="Delete Customer">
-          <i data-lucide="trash-2" style="width:16px; height:16px; color:var(--danger-red);"></i>
-        </button>
-      </div>
-    </div>
-  `).join('');
-
-  if (window.lucide) window.lucide.createIcons({ root: container });
-
-  container.querySelectorAll('.btn-select-cust').forEach((btn) => {
-    btn.onclick = () => {
-      const cust = customers.find((c) => c.id === btn.dataset.id);
-      Cart.selectedCustomer = cust;
-      UI.alert(`Customer '${cust.name}' attached to current ticket.`);
-      document.getElementById('modal-customer').classList.add('hidden');
-    };
-  });
-
-  container.querySelectorAll('.btn-edit-cust').forEach((btn) => {
-    btn.onclick = () => {
-      const c = customers.find((cust) => cust.id === btn.dataset.id);
-      if (!c) return;
-      document.getElementById('cust-edit-id').value = c.id;
-      document.getElementById('lbl-modal-customer-title').textContent = 'Edit Customer';
-      document.getElementById('cust-code').value = c.customer_code || '';
-      document.getElementById('cust-firstname').value = c.first_name || c.name.split(' ')[0] || '';
-      document.getElementById('cust-lastname').value = c.last_name || c.name.split(' ').slice(1).join(' ') || '';
-      document.getElementById('cust-email').value = c.email || '';
-      document.getElementById('cust-phone').value = c.phone || '';
-      document.getElementById('cust-address').value = c.address || '';
-      document.getElementById('cust-city').value = c.city || '';
-      document.getElementById('cust-region').value = c.region || '';
-      document.getElementById('cust-postal').value = c.postal_code || '';
-      document.getElementById('cust-country').value = c.country || 'Kenya';
-      document.getElementById('modal-add-customer').classList.remove('hidden');
-    };
-  });
-
-  container.querySelectorAll('.btn-del-cust').forEach((btn) => {
-    btn.onclick = async () => {
-      const c = customers.find((cust) => cust.id === btn.dataset.id);
-      if (!c) return;
-      if (await UI.confirm(`Are you sure you want to delete customer '${c.name}'?`)) {
-        try {
-          if (navigator.onLine && supabase) {
-            await supabase.from('customers').delete().eq('id', c.id);
-          } else {
-            await IDB.queueOutbox('DELETE_CUSTOMER', { id: c.id });
-          }
-        } catch (e) {
-          await IDB.queueOutbox('DELETE_CUSTOMER', { id: c.id });
-        }
-        await IDB.removeCustomer(c.id);
-        UI.alert('Customer deleted.');
-        renderCustomerList();
-      }
-    };
-  });
 }
 
 // =========================================================================
@@ -1109,7 +936,9 @@ async function openReceiptView(orderId) {
   }
   items = items || [];
   payments = payments || [];
-  currentView = { order, items, payments };
+  const customer = await Customers.forOrder(order);      // who the sale was for (name, phone, address, email)
+  order.customer = customer || null;
+  currentView = { order, items, payments, customer };
 
   const isRefund = isRefundStatus(order.order_status);
   const ref = isRefund ? parseRefundRef(order.receipt_no) : null;
@@ -1128,13 +957,17 @@ async function openReceiptView(orderId) {
     <div class="rv-meta">
       ${!isRefund ? `<div>Receipt: ${escHtml(order.receipt_no)}</div>` : ''}
       ${name ? `<div>Employee: ${escHtml(name)}</div>` : ''}
+      ${customer ? `<div>Customer: ${escHtml(customer.name)}</div>` : ''}
+      ${customer && Customers.addressLine(customer) ? `<div>Address: ${escHtml(Customers.addressLine(customer))}</div>` : ''}
+      ${customer && customer.phone ? `<div>Phone: ${escHtml(customer.phone)}</div>` : ''}
+      ${customer && customer.email ? `<div>Email: ${escHtml(customer.email)}</div>` : ''}
       ${posName ? `<div>POS: ${escHtml(posName)}</div>` : ''}
       <div>Date: ${escHtml(dayLabel(new Date(order.created_at)))} ${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
       ${!isRefund && order.order_status && order.order_status !== 'completed' ? `<div>Status: ${escHtml(order.order_status)}</div>` : ''}
     </div>
     ${isRefund
       ? `<div class="rv-th"><span>Item</span><span>Qty</span></div>
-         ${items.length ? items.map((i) => `<div class="rv-item"><div class="rv-line"><span>${escHtml(i.product_name || 'Item')}</span><span>${Number(i.quantity)}</span></div></div>`).join('')
+         ${items.length ? items.map((i) => `<div class="rv-item"><div class="rv-line"><span>${escHtml(i.product_name || 'Item')}</span><span>${Number(i.quantity)}</span></div>${i.remark ? `<div class="rv-remark">Remark: ${escHtml(i.remark)}</div>` : ''}</div>`).join('')
            : '<div class="rv-item" style="color:#6b7280;">Item details are not available.</div>'}
          <div class="rv-sum"><span>Total</span><span>${fmtMoney(order.total)}</span></div>
          ${payments.map((p) => `<div class="rv-pay"><div>${escHtml(METHOD_LABELS[p.payment_method] || String(p.payment_method || '').toUpperCase())}</div><span>${fmtMoney(p.amount)}</span></div>`).join('')}`
@@ -1143,6 +976,7 @@ async function openReceiptView(orderId) {
             const sku = skuById.get(String(i.product_id));
             return `<div class="rv-item">
               <div>${escHtml(i.product_name || 'Item')}${sku ? ` <small>- ${escHtml(sku)}</small>` : ''}</div>
+              ${i.remark ? `<div class="rv-remark">Remark: ${escHtml(i.remark)}</div>` : ''}
               <div class="rv-line"><span>${fmtMoney(i.unit_price)}</span><span>${Number(i.quantity)}</span><span>${fmtMoney(i.total ?? Number(i.quantity) * Number(i.unit_price))}</span></div>
             </div>`;
           }).join('') : `<div class="rv-item" style="color:#6b7280;">Item details are not available for this receipt${navigator.onLine ? '.' : ' while offline.'}</div>`}
@@ -1158,6 +992,15 @@ async function openReceiptView(orderId) {
   document.getElementById('rv-menu').classList.add('hidden');
   document.getElementById('screen-receipt-view').classList.remove('hidden');
 }
+
+// a receipt tapped in a customer's purchase history: show it above the customer screens
+window.addEventListener('qs:open-receipt', async (e) => {
+  const order = e.detail?.order;
+  if (!order) return;
+  receiptCache.set(String(order.id), order);
+  await openReceiptView(order.id);
+  document.getElementById('screen-receipt-view').style.zIndex = '216';
+});
 
 async function deleteCurrentReceipt() {
   if (!currentView) return;
@@ -1202,21 +1045,23 @@ function showSalesTab(tab) {
 
 function bindReceiptScreens() {
   const menu = document.getElementById('rv-menu');
-  document.getElementById('btn-rv-back').onclick = () => { menu.classList.add('hidden'); document.getElementById('screen-receipt-view').classList.add('hidden'); };
+  document.getElementById('btn-rv-back').onclick = () => { menu.classList.add('hidden'); const rv = document.getElementById('screen-receipt-view'); rv.classList.add('hidden'); rv.style.zIndex = ''; };
   document.getElementById('btn-rv-menu').onclick = (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); };
-  document.getElementById('btn-rv-refund').onclick = () => { menu.classList.add('hidden'); if (currentView) openRefundSelect(currentView); };
+  document.getElementById('btn-rv-refund').onclick = () => {
+    menu.classList.add('hidden');
+    if (!currentView) return;
+    document.getElementById('screen-receipt-view').style.zIndex = '';
+    Customers.closeAll();
+    openRefundSelect(currentView);
+  };
   menu.querySelectorAll('[data-rv]').forEach((b) => {
     b.onclick = async () => {
       menu.classList.add('hidden');
       if (!currentView) return;
-      const { order, items, payments } = currentView;
+      const { order, items, payments, customer } = currentView;
       if (b.dataset.rv === 'delete') return deleteCurrentReceipt();
       if (b.dataset.rv === 'print') return printReceipt(order, items, payments);
-      let email = '';
-      if (b.dataset.rv === 'send') {
-        const customers = await IDB.getCustomers().catch(() => []);
-        email = (customers || []).find((c) => c.id === order.customer_id)?.email || '';
-      }
+      const email = b.dataset.rv === 'send' ? (customer?.email || '') : '';
       openShareDialog(order, items, payments, b.dataset.rv === 'send' ? { mode: 'email', email } : {});
     };
   });
@@ -1684,30 +1529,7 @@ function bindTerminalActions() {
     openItemCustomizer(product, index);
   });
 
-  const modalCustList = document.getElementById('modal-customer');
-  const openCust = document.getElementById('btn-open-customer-modal');
-  const closeCustList = document.getElementById('btn-close-customer');
-  if (openCust && modalCustList && closeCustList) {
-    openCust.onclick = (e) => {
-      e.preventDefault();
-      modalCustList.classList.remove('hidden');
-      renderCustomerList();
-    };
-    closeCustList.onclick = (e) => {
-      e.preventDefault();
-      modalCustList.classList.add('hidden');
-    };
-  }
-
-  const searchCustInput = document.getElementById('inp-search-customer');
-  if (searchCustInput) {
-    searchCustInput.oninput = () => {
-      const query = searchCustInput.value.toLowerCase().trim();
-      renderCustomerList(query);
-    };
-  }
-
-  bindCustomerModalActions();
+  Customers.init();
 
   const chargeBtn = document.getElementById('btn-charge-ticket');
   Checkout.init({
@@ -1934,6 +1756,7 @@ async function commitSaleTransaction(payments) {
     tax_rate: 0,
     discount_amount: 0,
     total: i.total,
+    remark: i.remark || null,
   }));
 
   const parts = (payments && payments.length ? payments : [{ method: 'cash', amount: totals.grandTotal, ref: '' }])
@@ -1954,6 +1777,7 @@ async function commitSaleTransaction(payments) {
 
   const fullOrder = {
     ...orderPayload,
+    customer: Customers.snapshot(Cart.selectedCustomer),   // kept with the receipt so it prints the customer's details offline too
     items: itemsPayload,
     payments: paymentsPayload
   };
@@ -1971,6 +1795,7 @@ async function commitSaleTransaction(payments) {
 
       if (!rpcErr) {
         pushedOnline = true;
+        SyncEngine.syncItemRemarks(itemsPayload);
       } else if (/^(P0001|42501|22|23)/.test(String(rpcErr.code || ''))) {
         // The server REFUSED the sale (no shift, shift closed, wrong store...). Never bypass that with direct inserts.
         refusedMessage = rpcErr.message;

@@ -8,6 +8,8 @@ import { UI } from './ui.js';
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const METHODS = { cash: 'Cash', mpesa: 'Mobile Money', card: 'Card' };
 
+const addr = (c) => [c?.address, c?.city].map((s) => String(s || '').trim()).filter(Boolean).join(', ');
+
 export function buildReceiptHtml(order, items, payments, paperWidth) {
   const w = String(paperWidth) === '80' ? 80 : 58;
   const printable = w === 80 ? 72 : 48;
@@ -18,8 +20,16 @@ export function buildReceiptHtml(order, items, payments, paperWidth) {
     ? (Auth.currentProfile?.full_name || '') : '';
   const row = (l, r, bold) => `<div class="r${bold ? ' b' : ''}"><span>${l}</span><span>${r}</span></div>`;
 
+  const cust = order.customer && order.customer.name ? order.customer : null;
+  const custBlock = cust ? `<hr>
+  ${row('Customer', esc(cust.name))}
+  ${cust.phone ? row('Phone', esc(cust.phone)) : ''}
+  ${addr(cust) ? `<div class="s">Address: ${esc(addr(cust))}</div>` : ''}
+  ${cust.email ? `<div class="s">Email: ${esc(cust.email)}</div>` : ''}` : '';
+
   const lines = (items || []).map((i) => `
     <div class="it">${esc(i.product_name || 'Item')}</div>
+    ${i.remark ? `<div class="s">Remark: ${esc(i.remark)}</div>` : ''}
     ${row(`${Number(i.quantity)} x ${Currency.fmt(i.unit_price)}`, Currency.fmt(i.total ?? Number(i.quantity) * Number(i.unit_price)))}`).join('');
 
   const pays = (payments || []).map((p) =>
@@ -44,6 +54,7 @@ export function buildReceiptHtml(order, items, payments, paperWidth) {
   ${row('Receipt', esc(order.receipt_no))}
   ${row('Date', esc(new Date(order.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })))}
   ${cashier ? row('Served by', esc(cashier)) : ''}
+  ${custBlock}
   <hr>
   ${lines || '<div class="s">No item details</div>'}
   <hr>

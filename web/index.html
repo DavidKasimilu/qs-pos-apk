@@ -756,113 +756,76 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- 13. MODAL: CUSTOMER SELECTOR -->
+  <!-- 13. CUSTOMERS: select list, profile, purchase history, create / edit -->
   <!-- ===================================================================== -->
   <div id="modal-customer" class="screen hidden" style="background:#ffffff; z-index:200;">
-    <div class="auth-header-bar" style="justify-content:space-between; border-bottom:1px solid #e2e8f0;">
-      <button type="button" class="icon-touch-btn" id="btn-close-customer" aria-label="Close Customer Selector">
-        <i data-lucide="x"></i>
-      </button>
-      <h3 style="font-size:1rem; font-weight:700;">Select Customer</h3>
-      <div style="width:44px;"></div>
+    <div class="cu-bar">
+      <button type="button" class="icon-touch-btn" id="btn-close-customer" aria-label="Close"><i data-lucide="x"></i></button>
+      <h3>Select customer</h3>
     </div>
-    <div style="padding:14px; border-bottom:1px solid #f1f5f9;">
-      <input type="text" id="inp-search-customer" placeholder="Search customer by name or phone..." style="width:100%; padding:10px 12px; border:1px solid var(--border-line); border-radius:4px; font-size:0.9rem; outline:none;" />
+    <div class="cu-search">
+      <i data-lucide="search"></i>
+      <input type="text" id="inp-search-customer" placeholder="Search customers" autocomplete="off" />
     </div>
-    <div style="padding:12px 14px; border-bottom:1px solid #f1f5f9;">
-      <button type="button" class="btn-outline-blue" id="btn-show-add-customer" style="height:38px; font-size:0.85rem;">+ ADD NEW CUSTOMER</button>
-    </div>
-    <div id="customer-list-wrap" style="flex:1; overflow-y:auto; padding:10px 14px;"></div>
+    <button type="button" class="cu-addnew" id="btn-show-add-customer">ADD NEW CUSTOMER</button>
+    <div id="customer-list-wrap" class="cu-body"></div>
   </div>
 
-  <!-- ===================================================================== -->
-  <!-- 14. MODAL: ADD / EDIT CUSTOMER -->
-  <!-- ===================================================================== -->
-  <div id="modal-add-customer" class="screen hidden" style="background:#ffffff; z-index:210; overflow-y:auto;">
-    <div class="auth-header-bar" style="justify-content:space-between; border-bottom:1px solid #e2e8f0;">
-      <button type="button" class="icon-touch-btn" id="btn-close-add-customer" aria-label="Close">
-        <i data-lucide="x"></i>
-      </button>
-      <h3 id="lbl-modal-customer-title" style="font-size:1rem; font-weight:700;">Add New Customer</h3>
-      <button type="button" id="btn-save-customer" style="background:none; border:none; color:var(--primary-teal); font-weight:800; font-size:0.95rem; cursor:pointer; padding:8px 12px;">SAVE</button>
+  <div id="modal-customer-profile" class="screen hidden" style="background:#ffffff; z-index:205;">
+    <div class="cu-bar">
+      <button type="button" class="icon-touch-btn" id="cp-close" aria-label="Close"><i data-lucide="x"></i></button>
+      <h3>Customer profile</h3>
+      <button type="button" class="cu-act" id="cp-action">ADD TO RECEIPT</button>
     </div>
-    <form id="form-new-customer" style="padding:20px;">
-      <input type="hidden" id="cust-edit-id" value="" />
-      <div class="form-underline-group">
-        <label>Customer Code</label>
-        <div class="underline-input-wrap">
-          <input type="text" id="cust-code" readonly style="font-weight:700; color:var(--primary-teal-dark);" />
+    <div id="cp-body" class="cu-body"></div>
+  </div>
+
+  <div id="modal-customer-history" class="screen hidden" style="background:#ffffff; z-index:206;">
+    <div class="cu-bar">
+      <button type="button" class="icon-touch-btn" id="ch-back" aria-label="Back"><i data-lucide="arrow-left"></i></button>
+      <h3>Purchase history</h3>
+    </div>
+    <div id="ch-list" class="cu-body"></div>
+  </div>
+
+  <div id="modal-add-customer" class="screen hidden" style="background:#ffffff; z-index:210;">
+    <div class="cu-bar">
+      <button type="button" class="icon-touch-btn" id="cf-back" aria-label="Back"><i data-lucide="arrow-left"></i></button>
+      <h3 id="cf-title">Create customer</h3>
+      <button type="button" class="cu-act" id="cf-save">SAVE</button>
+    </div>
+    <div class="cu-body" id="cf-body">
+      <button type="button" class="cu-photo" id="cf-photo" aria-label="Customer photo"></button>
+
+      <div class="cu-field"><i data-lucide="user"></i><div class="cu-input"><label for="cf-first">First name</label><input type="text" id="cf-first" autocomplete="off" /><div class="cu-err" id="cf-first-err"></div></div></div>
+      <div class="cu-field"><span class="cu-ico"></span><div class="cu-input"><label for="cf-last">Last name</label><input type="text" id="cf-last" autocomplete="off" /></div></div>
+      <div class="cu-field"><i data-lucide="mail"></i><div class="cu-input"><label for="cf-email">Email</label><input type="email" id="cf-email" inputmode="email" autocomplete="off" /><div class="cu-err" id="cf-email-err"></div></div></div>
+      <div class="cu-field"><i data-lucide="phone"></i><div class="cu-input"><label for="cf-phone">Phone</label><input type="tel" id="cf-phone" inputmode="tel" autocomplete="off" /></div></div>
+      <div class="cu-field"><i data-lucide="barcode"></i><div class="cu-input"><label for="cf-code">Customer code</label><input type="text" id="cf-code" autocomplete="off" /><div class="cu-err" id="cf-code-err"></div></div></div>
+      <div class="cu-field"><i data-lucide="map-pin"></i><div class="cu-input"><label for="cf-address">Address</label><input type="text" id="cf-address" autocomplete="off" /></div></div>
+      <div class="cu-field"><span class="cu-ico"></span><div class="cu-input"><label for="cf-city">City</label><input type="text" id="cf-city" autocomplete="off" /></div></div>
+      <div class="cu-field"><span class="cu-ico"></span><div class="cu-input"><label for="cf-region">Region</label><input type="text" id="cf-region" autocomplete="off" /></div></div>
+      <div class="cu-field"><span class="cu-ico"></span><div class="cu-input"><label for="cf-postal">Postal code</label><input type="text" id="cf-postal" autocomplete="off" /></div></div>
+      <div class="cu-field"><span class="cu-ico"></span>
+        <div class="cu-input cu-country"><span class="cu-flag" id="cf-flag"></span>
+          <select id="cf-country">
+            <option value="Kenya" selected>Kenya</option><option value="Tanzania">Tanzania</option><option value="Uganda">Uganda</option>
+            <option value="Rwanda">Rwanda</option><option value="Burundi">Burundi</option><option value="South Sudan">South Sudan</option>
+            <option value="Ethiopia">Ethiopia</option><option value="Somalia">Somalia</option><option value="DR Congo">DR Congo</option>
+            <option value="Zambia">Zambia</option><option value="South Africa">South Africa</option><option value="Nigeria">Nigeria</option>
+            <option value="Other">Other</option>
+          </select>
         </div>
       </div>
-      <div style="display:flex; gap:12px;">
-        <div class="form-underline-group" style="flex:1;">
-          <label>First Name</label>
-          <div class="underline-input-wrap">
-            <input type="text" id="cust-firstname" required />
-          </div>
-        </div>
-        <div class="form-underline-group" style="flex:1;">
-          <label>Last Name</label>
-          <div class="underline-input-wrap">
-            <input type="text" id="cust-lastname" required />
-          </div>
-        </div>
-      </div>
-      <div class="form-underline-group">
-        <label>Email Address</label>
-        <div class="underline-input-wrap">
-          <input type="email" id="cust-email" />
-        </div>
-      </div>
-      <div class="form-underline-group">
-        <label>Phone Number</label>
-        <div class="underline-input-wrap">
-          <input type="tel" id="cust-phone" placeholder="+254 7..." required />
-        </div>
-      </div>
-      <div class="form-underline-group">
-        <label>Street Address</label>
-        <div class="underline-input-wrap">
-          <input type="text" id="cust-address" />
-        </div>
-      </div>
-      <div style="display:flex; gap:12px;">
-        <div class="form-underline-group" style="flex:1;">
-          <label>City</label>
-          <div class="underline-input-wrap">
-            <input type="text" id="cust-city" />
-          </div>
-        </div>
-        <div class="form-underline-group" style="flex:1;">
-          <label>Region / County</label>
-          <div class="underline-input-wrap">
-            <input type="text" id="cust-region" />
-          </div>
-        </div>
-      </div>
-      <div style="display:flex; gap:12px;">
-        <div class="form-underline-group" style="flex:1;">
-          <label>Postal Code</label>
-          <div class="underline-input-wrap">
-            <input type="text" id="cust-postal" />
-          </div>
-        </div>
-        <div class="form-underline-group" style="flex:1;">
-          <label>Country</label>
-          <div class="underline-input-wrap">
-            <select id="cust-country">
-              <option value="Kenya" selected>Kenya</option>
-              <option value="Tanzania">Tanzania</option>
-              <option value="Uganda">Uganda</option>
-              <option value="Rwanda">Rwanda</option>
-              <option value="Burundi">Burundi</option>
-              <option value="South Sudan">South Sudan</option>
-              <option value="Other">Other</option>
-            </select>
-          </div>
-        </div>
-      </div>
-    </form>
+      <div class="cu-field"><i data-lucide="cake"></i><div class="cu-input cu-date"><label for="cf-birthday-text">Birthday</label>
+        <input type="text" id="cf-birthday-text" readonly tabindex="-1" />
+        <input type="date" id="cf-birthday" aria-label="Birthday" />
+        <button type="button" class="cu-clear hidden" id="cf-birthday-clear" aria-label="Clear birthday"><i data-lucide="x"></i></button>
+      </div></div>
+      <div class="cu-field"><i data-lucide="message-square"></i><div class="cu-input"><label for="cf-note">Note</label><input type="text" id="cf-note" autocomplete="off" /></div></div>
+
+      <button type="button" class="cu-delete hidden" id="cf-delete">DELETE CUSTOMER</button>
+    </div>
   </div>
    <!-- ===================================================================== -->
   <!-- 15. MODAL: ADD / EDIT PRODUCT (WITH IMAGE UPLOAD) -->

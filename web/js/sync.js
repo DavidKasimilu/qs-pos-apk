@@ -1,6 +1,7 @@
 import { IDB } from './idb.js';
 import { supabase } from './auth.js';
 import { CONFIG } from './config.js';
+import { upsertCustomerRow } from './customer-db.js';
 
 export const SyncEngine = {
   isSyncing: false,
@@ -52,6 +53,18 @@ export const SyncEngine = {
       this.asFnMissing = true;
     }
     return supabase.rpc('process_pos_sale', args);
+  },
+
+  // Item remarks (e.g. "Extra hot"). They travel inside the sale; this call makes sure they are stored on the order
+  // lines even when the server's sale function ignores unknown fields. Failures are harmless (the sale is already saved).
+  async syncItemRemarks(items) {
+    const rows = (items || []).filter((i) => i && i.id && i.remark).map((i) => ({ id: i.id, remark: i.remark }));
+    if (!rows.length || this.remarkFnMissing || !supabase) return;
+    try {
+      const { error } = await supabase.rpc('qs_set_item_remarks', { p_items: rows });
+      if (error && (error.code === 'PGRST202' || /could not find the function|schema cache/i.test(error.message || ''))) this.remarkFnMissing = true;
+      else if (error) console.warn('[Sync] Item remarks not stored:', error.message);
+    } catch (e) { console.warn('[Sync] Item remarks not stored:', e); }
   },
 
   startBackgroundSync() {
@@ -207,7 +220,7 @@ export const SyncEngine = {
         try {
           // Customers
           if (item.type === 'CREATE_CUSTOMER' || item.type === 'UPDATE_CUSTOMER') {
-            const { error: err } = await supabase.from('customers').upsert([item.payload], { onConflict: 'id' });
+            const { error: err } = await upsertCustomerRow(supabase, item.payload);
             if (err) throw err;
           } else if (item.type === 'DELETE_CUSTOMER') {
             const { error: err } = await supabase.from('customers').delete().eq('id', item.payload.id);
@@ -274,7 +287,8 @@ export const SyncEngine = {
           quantity: item.quantity,
           tax_rate: item.tax_rate || 0,
           discount_amount: item.discount_amount || 0,
-          total: item.total
+          total: item.total,
+          remark: item.remark || null
         }));
 
         const paymentsPayload = (order.payments || []).map((pay) => ({
@@ -294,6 +308,7 @@ export const SyncEngine = {
 
           if (!rpcErr) {
             pushSuccess = true;
+            this.syncItemRemarks(itemsPayload);
           } else if (/^(P0001|42501|22|23)/.test(String(rpcErr.code || ''))) {
             // The server REFUSED this sale (not allowed, bad data, wrong store...). Do not bypass its checks with
             // direct inserts (that would skip stock deduction). Keep it pending and surface it.
