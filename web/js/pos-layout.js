@@ -346,5 +346,6 @@ export const PosLayout = {
     paintAllTickets();
   },
   paint: paintAllTickets,
+  markQuantities,
   syncCategories,
 };

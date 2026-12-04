@@ -590,3 +590,15 @@ body.shift-locked .pos-charge-bar { opacity: .55; pointer-events: none; }
 .dt-available { color: var(--primary-teal-dark); font-weight: 700; font-size: 1.05rem; margin-bottom: 22px; }
 .dt-btns { display: flex; gap: 24px; margin-top: 28px; }
 .dt-btns .btn-outline-blue { flex: 1; }
+
+/* Padlock on the lock screen: the shackle lifts when the PIN is accepted */
+.lock-icon { display: block; margin: 0 auto 12px; color: #fff; overflow: visible; }
+.lock-icon .lock-shackle { transform-origin: 17px 11px; transition: transform .45s cubic-bezier(.34, 1.56, .64, 1); }
+.lock-icon .lock-body { transform-origin: 12px 16px; transition: stroke .3s ease; }
+.lock-icon.unlocking { animation: qs-lock-pop .6s ease both; color: #bbf7d0; }
+.lock-icon.unlocking .lock-shackle { transform: translateY(-2.5px) rotate(28deg); }
+@keyframes qs-lock-pop { 0% { transform: scale(1); } 45% { transform: scale(1.18); } 100% { transform: scale(1.08); } }
+@media (prefers-reduced-motion: reduce) {
+  .lock-icon.unlocking { animation: none; }
+  .lock-icon .lock-shackle { transition: none; }
+}

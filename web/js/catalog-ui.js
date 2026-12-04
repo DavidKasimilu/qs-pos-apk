@@ -94,8 +94,18 @@ async function removeCategory(id) {
   await d.IDB.removeCategory(id);
 }
 
-const favorites = () => { try { return new Set(JSON.parse(localStorage.getItem(FAV_KEY) || '[]')); } catch (e) { return new Set(); } };
-const saveFavorites = (set) => { try { localStorage.setItem(FAV_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ } };
+// Favourites live on this device only (localStorage), the same list for everyone who uses this device.
+const favorites = () => {
+  try {
+    const list = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
+    return new Set(Array.isArray(list) ? list : []);
+  } catch (e) { return new Set(); }
+};
+const saveFavorites = (set) => {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify([...set])); } catch (e) { /* storage unavailable */ }
+  // tells the sales screen to refresh when it is showing the Favourites list
+  window.dispatchEvent(new CustomEvent('qs:favorites-changed'));
+};
 
 // Product code (SKU) is automatic: the next number after the highest numeric code, starting at 10001
 async function nextSku() {
@@ -605,6 +615,7 @@ function openAssign(all, current, onDone) {
 // public
 // ---------------------------------------------------------------------------
 export const CatalogUI = {
+  favoriteIds: favorites,
   init(deps) {
     d = deps;
     if (this.ready) return;

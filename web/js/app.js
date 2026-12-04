@@ -258,7 +258,7 @@ async function verifyPinCode() {
 }
 
 // Opens the app for the person who just unlocked, in place (no page reload).
-function enterAfterUnlock() {
+async function enterAfterUnlock() {
   localStorage.removeItem(LOCK_FLAG);
   sessionStorage.setItem(UNLOCKED_FLAG, '1');
   // the device's own store is the default: if someone switched to another store before locking, start clean
@@ -266,7 +266,14 @@ function enterAfterUnlock() {
     window.location.reload();
     return;
   }
+  // the padlock opens, then the lock screen goes away
+  const lockIcon = document.getElementById('lock-icon');
+  if (lockIcon) {
+    lockIcon.classList.add('unlocking');
+    await new Promise((r) => setTimeout(r, 550));
+  }
   document.getElementById('screen-pin-lock')?.classList.add('hidden');
+  lockIcon?.classList.remove('unlocking');
   resetPinEntry();
   lockBusy = false;
   bootTerminal();
@@ -293,6 +300,7 @@ async function lockTerminal() {
 
 function showPinLock() {
   resetPinEntry();
+  document.getElementById('lock-icon')?.classList.remove('unlocking');
   document.getElementById('lock-shop-name').textContent = getStoredShop()?.name || '';
   document.getElementById('screen-pin-lock').classList.remove('hidden');
 }
@@ -630,6 +638,9 @@ function renderProductRows(items) {
       if (found) CatalogUI.openProductInfo(found);
     };
   });
+
+  // rows are rebuilt on every category / search / favourites change: put the ticket quantity badges back
+  PosLayout.markQuantities();
 }
 
 // =========================================================================
