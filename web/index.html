@@ -325,11 +325,6 @@
       </button>
     </div>
 
-    <!-- Offline Status Pill -->
-    <div id="connection-status-pill" style="display:none; font-size:0.75rem; text-align:center; padding:4px 0; background:#fef3c7; color:#92400e; font-weight:700;">
-      Offline Mode - Storing sales locally
-    </div>
-
     <!-- Full-Width Charge Bar -->
     <div class="pos-charge-bar" id="btn-charge-ticket">
       <h2>CHARGE <span id="lbl-charge-amount">0.00</span> <span id="lbl-pos-currency" style="font-size:0.8rem;">KES</span></h2>
@@ -395,6 +390,21 @@
     </div>
   </aside>
 <!-- ===================================================================== -->
+  <!-- 8a. SCREEN: MANAGE SALES HUB (landing menu: Past Receipts / Cash Management) -->
+  <!-- ===================================================================== -->
+  <section id="screen-sales-hub" class="screen hidden">
+    <header class="pos-top-appbar">
+      <div class="bar-left">
+        <button type="button" class="icon-touch-btn drawer-open-btn" id="btn-sales-hub-menu" aria-label="Open Menu"><i data-lucide="menu"></i></button>
+      </div>
+    </header>
+    <div class="m-list">
+      <button type="button" class="m-list-row" id="msh-row-receipts">Past Receipts</button>
+      <button type="button" class="m-list-row" id="msh-row-cash">Cash Management</button>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
   <!-- 8. SCREEN: MANAGE SALES (Past Receipts & Cash Management) -->
   <!-- ===================================================================== -->
   <section id="screen-sales" class="screen hidden">
@@ -409,10 +419,12 @@
         <button type="button" class="icon-touch-btn hidden" id="btn-cm-print" aria-label="Print shift report" style="color:#fff;"><i data-lucide="printer"></i></button>
       </div>
       <input type="date" id="inp-receipt-date" tabindex="-1" aria-hidden="true" style="position:absolute; right:10px; top:44px; width:1px; height:1px; opacity:0; pointer-events:none;" />
+      <input type="date" id="inp-refund-date" tabindex="-1" aria-hidden="true" style="position:absolute; right:10px; top:44px; width:1px; height:1px; opacity:0; pointer-events:none;" />
     </header>
     <div id="sales-title-menu" class="pop-menu hidden" style="left:44px; top:52px;">
       <button type="button" data-sales-tab="receipts">Past receipts</button>
       <button type="button" data-sales-tab="cash">Cash management</button>
+      <button type="button" data-sales-tab="refunds">Refunds</button>
     </div>
 
     <!-- Tab 1: Past Receipts -->
@@ -434,6 +446,18 @@
         <button type="button" class="cm-outline-btn" id="btn-cm-drawer">Drawer transaction</button>
       </div>
       <div id="cm-body"></div>
+    </div>
+
+    <!-- Tab 3: Refunds -->
+    <div id="tab-sales-refunds" class="tab-content hidden" style="flex:1; overflow-y:auto; padding:0;">
+      <div class="rc-search">
+        <input type="text" id="inp-refund-search" placeholder="Search Cash Refund" autocomplete="off" />
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.8-4.8"/></svg>
+      </div>
+      <div id="refund-date-chip" class="rc-chip hidden"><span id="refund-date-chip-text"></span><button type="button" id="btn-clear-refund-date" aria-label="Clear date">&times;</button></div>
+      <div id="refunds-list-container">
+        <p style="text-align:center; padding:30px; color:var(--text-muted);">Loading refunds...</p>
+      </div>
     </div>
   </section>
 
@@ -473,10 +497,26 @@
           <button type="button" class="btn-outline-blue" id="btn-pay-out">PAY OUT</button>
         </div>
       </div>
+      <div class="cm-card" style="padding:14px 16px; text-align:center;">
+        <a href="#" id="link-view-drawer-report" style="color:var(--primary-teal-dark); font-weight:700; text-decoration:underline; font-size:0.95rem;">View report</a>
+      </div>
       <div class="cm-card" style="padding:8px 16px 12px;">
         <h4 style="padding-left:0;">Entries this shift</h4>
         <div id="cash-entries-list"></div>
       </div>
+    </div>
+  </section>
+
+  <section id="screen-cash-drawer-report" class="screen hidden" style="z-index:21;">
+    <header class="pos-top-appbar light">
+      <div class="m-bar-left"><button type="button" class="icon-touch-btn" id="btn-cdr-back" aria-label="Back"><i data-lucide="arrow-left"></i></button><h3>Cash drawer report</h3></div>
+      <div class="appbar-actions"><button type="button" class="icon-touch-btn" id="btn-cdr-print" aria-label="Print"><i data-lucide="printer"></i></button></div>
+    </header>
+    <div style="flex:1; overflow-y:auto; background:#fff;">
+      <table class="cdr-table">
+        <thead><tr><th>Time</th><th>Reason</th><th>Amount</th><th>Balance</th></tr></thead>
+        <tbody id="cdr-body"></tbody>
+      </table>
     </div>
   </section>
 
@@ -835,15 +875,36 @@
         <button type="button" class="icon-touch-btn" id="btn-rv-back" aria-label="Back" style="color:#fff;"><i data-lucide="arrow-left"></i></button>
         <h3 id="rv-title" style="font-size:1.1rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Receipt</h3>
       </div>
+      <button type="button" class="m-bar-action hidden" id="btn-rv-refund">REFUND</button>
       <button type="button" class="icon-touch-btn" id="btn-rv-menu" aria-label="More" style="color:#fff;"><i data-lucide="more-vertical"></i></button>
     </div>
     <div id="rv-menu" class="pop-menu hidden" style="right:8px; top:52px;">
+      <button type="button" id="rv-delete-btn" class="hidden" data-rv="delete" style="color:#b91c1c;">Delete</button>
       <button type="button" data-rv="print">Print receipt</button>
       <button type="button" data-rv="send">Send receipt</button>
       <button type="button" data-rv="share">Share</button>
     </div>
     <div id="rv-body" style="flex:1; overflow-y:auto;"></div>
   </div>
+
+  <!-- Refund: pick items from a receipt to refund -->
+  <section id="screen-refund-select" class="screen hidden" style="background:#fff; z-index:195;">
+    <header class="pos-top-appbar">
+      <div style="display:flex; align-items:center; gap:4px; min-width:0;">
+        <button type="button" class="icon-touch-btn" id="btn-rf-back" aria-label="Back" style="color:#fff;"><i data-lucide="arrow-left"></i></button>
+        <h3 style="font-size:1.1rem; font-weight:600;">Refund</h3>
+      </div>
+      <div id="rf-receipt-label" style="color:#fff; opacity:.9; font-size:0.95rem; padding-right:4px;"></div>
+    </header>
+    <div id="rf-items" style="flex:1; overflow-y:auto; background:#fff;"></div>
+    <div class="rf-footer">
+      <div class="rf-frow"><span>Discount</span><span id="rf-discount">0.00</span></div>
+      <div class="rf-frow"><span>Tax / Charge</span><span id="rf-tax">0.00</span></div>
+      <div class="rf-frow rf-strong"><span>Total</span><span id="rf-total">0.00</span></div>
+      <div class="rf-frow rf-strong"><span>Refund</span><span id="rf-refund-amt">0.00</span></div>
+      <button type="button" class="btn-primary-blue rf-go" id="btn-rf-submit" disabled>REFUND</button>
+    </div>
+  </section>
 
   <!-- Checkout: Payment -> Split -> Payment done -->
   <!-- View Items: what is in the ticket. Tap a line to change it or remove it. -->

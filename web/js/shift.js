@@ -221,17 +221,9 @@ export const Shift = {
       <button type="button" class="btn-primary-blue shift-empty-btn">START SHIFT</button>`;
     empty.querySelector('.shift-empty-btn').onclick = () => this.beginStart();
 
-    // 2) shift status strip above the charge bar (only while a shift is open)
-    const strip = document.createElement('div');
-    strip.id = 'qs-shift-strip';
-    strip.style.cssText = 'display:none; font-size:0.75rem; font-weight:700; text-align:center; padding:5px 8px; cursor:pointer;';
-    strip.onclick = () => this.openModal();
-    const pill = document.getElementById('connection-status-pill');
-    if (pill && pill.parentNode) pill.parentNode.insertBefore(strip, pill);
-    else document.body.appendChild(strip);
     this.emptyEl = empty;
 
-    // 3) menu entry: 3-dot menu (shift end lives in Cash management)
+    // 2) menu entry: 3-dot menu (shift end lives in Cash management)
     const overflow = document.getElementById('overflow-popup');
     const lockItem = document.getElementById('opt-lock-terminal');
     if (overflow && lockItem && !document.getElementById('opt-shift')) {
@@ -252,7 +244,6 @@ export const Shift = {
 
   render() {
     if (!this.mounted) return;
-    const strip = document.getElementById('qs-shift-strip');
     const list = document.getElementById('pos-items-container');
     const empty = this.emptyEl;
     const need = this.active && this.state.loaded && !this.state.unavailable && this.state.required && !this.state.shift;
@@ -283,16 +274,6 @@ export const Shift = {
       } else {
         title.textContent = 'No shift is open';
         sub.textContent = 'You do not have permission to start a shift. Ask a manager or administrator to start one.';
-      }
-    }
-
-    if (strip) {
-      if (this.active && this.state.loaded && !this.state.unavailable && this.state.required && this.state.shift) {
-        strip.style.display = 'block';
-        strip.style.background = '#dcfce7'; strip.style.color = '#166534';
-        strip.textContent = `Shift open since ${new Date(this.state.shift.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - ${this.state.shift.opened_by_name || ''}`;
-      } else {
-        strip.style.display = 'none';
       }
     }
   },

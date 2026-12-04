@@ -175,9 +175,63 @@ async function loadEntries() {
 }
 
 // ---------------------------------------------------------------------------
+// Cash drawer report: a running Time / Reason / Amount / Balance ledger for the open shift
+// ---------------------------------------------------------------------------
+let drawerReportRows = [];
+
+async function buildDrawerReportRows() {
+  const s = Shift.state.shift;
+  if (!s) return [];
+  const start = Number(s.opening_cash) || 0;
+  const rows = [{ time: s.opened_at, reason: 'Open Balance', amount: start, balance: start }];
+  if (navigator.onLine && supabase) {
+    const { data, error } = await supabase.from('cash_transactions').select('*')
+      .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: true });
+    if (!error && data) {
+      let bal = start;
+      data.forEach((c) => {
+        const amt = (c.action_type === 'in' ? 1 : -1) * (Number(c.amount) || 0);
+        bal = r2(bal + amt);
+        rows.push({ time: c.created_at, reason: c.action_type === 'in' ? (c.note ? `Paid in - ${c.note}` : 'Paid in') : (c.note ? `Paid out - ${c.note}` : 'Paid out'), amount: amt, balance: bal });
+      });
+    }
+  }
+  return rows;
+}
+
+function renderDrawerReport(rows) {
+  const body = $('cdr-body');
+  if (!body) return;
+  body.innerHTML = rows.length ? rows.map((r) => `
+    <tr>
+      <td>${esc(fmtTime(new Date(r.time)))}</td>
+      <td>${esc(r.reason)}</td>
+      <td class="${r.amount > 0 ? 'cdr-pos' : r.amount < 0 ? 'cdr-neg' : ''}">${r.amount > 0 ? '+' : ''}${money(r.amount)}</td>
+      <td>${money(r.balance)}</td>
+    </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; color:var(--text-muted);">No activity recorded for this shift.</td></tr>';
+}
+
+async function openDrawerReport() {
+  if (!Shift.state.shift) return UI.alert('There is no open shift.');
+  openSub('screen-cash-drawer-report');
+  renderDrawerReport([]);
+  drawerReportRows = await buildDrawerReportRows();
+  renderDrawerReport(drawerReportRows);
+}
+
+function printDrawerReport() {
+  if (!drawerReportRows.length) return UI.alert('Nothing to print.');
+  const rows = drawerReportRows.map((r) => `<tr><td>${esc(fmtTime(new Date(r.time)))}</td><td>${esc(r.reason)}</td><td style="text-align:right;">${r.amount > 0 ? '+' : ''}${money(r.amount)}</td><td style="text-align:right;">${money(r.balance)}</td></tr>`).join('');
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Cash drawer report</title>
+  <style>body{font-family:monospace;font-size:12px;color:#000;}h3{text-align:center;}table{width:100%;border-collapse:collapse;}td,th{padding:3px 4px;border-bottom:1px solid #ccc;}</style></head>
+  <body><h3>Cash drawer report</h3><table><thead><tr><th>Time</th><th>Reason</th><th style="text-align:right;">Amount</th><th style="text-align:right;">Balance</th></tr></thead><tbody>${rows}</tbody></table></body></html>`;
+  printHtmlDoc(html);
+}
+
+// ---------------------------------------------------------------------------
 // Sub screens
 // ---------------------------------------------------------------------------
-const SUBS = ['screen-shift-end', 'screen-drawer-txn', 'screen-shift-history', 'screen-shift-detail'];
+const SUBS = ['screen-shift-end', 'screen-drawer-txn', 'screen-cash-drawer-report', 'screen-shift-history', 'screen-shift-detail'];
 let detailRep = null;
 let historyRows = [];
 function openSub(id) { SUBS.forEach((s) => $(s)?.classList.toggle('hidden', s !== id)); }
@@ -322,6 +376,9 @@ export const CashMgmt = {
       openSub('screen-drawer-txn');
     });
     $('btn-cm-history')?.addEventListener('click', openHistory);
+    $('link-view-drawer-report')?.addEventListener('click', (e) => { e.preventDefault(); openDrawerReport(); });
+    $('btn-cdr-print')?.addEventListener('click', printDrawerReport);
+    $('btn-cdr-back')?.addEventListener('click', () => openSub('screen-drawer-txn'));
     $('btn-cm-print')?.addEventListener('click', () => printReport(report));
     $('se-actual')?.addEventListener('input', updateDiff);
     $('btn-se-run')?.addEventListener('click', runShiftEnd);

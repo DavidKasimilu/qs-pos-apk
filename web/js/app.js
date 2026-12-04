@@ -8,7 +8,7 @@ import { Shift, showNotice } from './shift.js';
 import { CashMgmt } from './cash-mgmt.js';
 import { Currency } from './currency.js';
 import { Prefs, Device } from './prefs.js';
-import { printReceipt, printTestReceipt } from './receipt.js';
+import { printReceipt, printTestReceipt, printHtmlDoc } from './receipt.js';
 import { Checkout } from './checkout.js';
 import { openShareDialog } from './share.js';
 import { UI } from './ui.js';
@@ -73,9 +73,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   const updateOnlineStatus = (isOnline) => {
-    const statusPill = document.getElementById('connection-status-pill');
     const offlineIcon = document.getElementById('appbar-offline-icon');
-    if (statusPill) statusPill.style.display = isOnline ? 'none' : 'block';
     if (offlineIcon) offlineIcon.style.display = isOnline ? 'none' : 'inline-flex';
   };
 
@@ -456,7 +454,8 @@ function bindNavigationEvents() {
   document.querySelectorAll('.btn-back-pos').forEach((btn) => {
     btn.onclick = (e) => {
       e.preventDefault();
-      Router.navigate('pos');
+      if (btn.closest('#screen-sales')) Router.navigate('sales-hub');
+      else Router.navigate('pos');
     };
   });
 
@@ -827,9 +826,7 @@ function bindDrawerModules() {
 
       if (target === 'pos') Router.navigate('pos');
       else if (target === 'sales') {
-        Router.navigate('sales');
-        loadPastReceipts();
-        if (!isStaffRole()) refreshCashTab();
+        Router.navigate('sales-hub');
       }
       else if (target === 'products') {
         Router.navigate('products');
@@ -916,6 +913,19 @@ let receiptDate = '';      // YYYY-MM-DD filter, '' = latest
 let receiptQuery = '';
 const employeeNames = new Map();
 let currentView = null;    // { order, items, payments }
+let currentSalesTab = 'receipts';
+const isRefundStatus = (s) => /refund|return/i.test(String(s || ''));
+
+// What the signed-in role may do with a receipt (Roles & permissions in the back office).
+function canDeleteReceipt() {
+  const tier = String(Auth.currentProfile?.role || '').toLowerCase();
+  if (['admin', 'owner'].includes(tier)) return true;
+  const rights = Auth.currentProfile?.access_role?.rights;
+  if (Array.isArray(rights) && (rights.includes('*') || rights.some((k) => String(k).startsWith('pos.')))) {
+    return rights.includes('*') || rights.includes('pos.delete_receipt');
+  }
+  return tier !== 'staff';
+}
 
 const dayLabel = (d) => d.toLocaleDateString([], { month: 'short', day: '2-digit', year: 'numeric' });
 
@@ -974,9 +984,88 @@ async function loadPastReceipts() {
     receiptsOffline = true;
   }
 
+  rows = rows.filter((r) => !isRefundStatus(r.order_status));
   receiptRows = rows;
   rows.forEach((r) => receiptCache.set(String(r.id), r));
   renderReceiptList();
+}
+
+// -------------------------------------------------------------------------
+// Refunds list (Manage Sales > Past receipts dropdown > Refunds)
+// -------------------------------------------------------------------------
+let refundCache = new Map();
+let refundRows = [];
+let refundsOffline = false;
+let refundDate = '';
+let refundQuery = '';
+
+function parseRefundRef(receiptNo) {
+  const m = /^(.*)-RF-([A-Za-z0-9]+)$/.exec(String(receiptNo || ''));
+  return m ? { original: m[1], tag: m[2] } : { original: '', tag: receiptNo };
+}
+
+function renderRefundList() {
+  const container = document.getElementById('refunds-list-container');
+  if (!container) return;
+  const q = refundQuery.trim().toLowerCase().replace(/,/g, '');
+  const rows = !q ? refundRows : refundRows.filter((r) =>
+    String(r.receipt_no || '').toLowerCase().includes(q) ||
+    parseRefundRef(r.receipt_no).original.toLowerCase().includes(q) ||
+    fmtMoney(r.total).replace(/,/g, '').includes(q));
+
+  if (!rows.length) {
+    container.innerHTML = `<div class="rc-empty">${refundRows.length ? 'No refunds match your search.' : (refundDate ? 'No refunds on this day.' : 'No refunds recorded yet.')}</div>`;
+    return;
+  }
+  let lastDay = '';
+  container.innerHTML = rows.map((r) => {
+    const t = new Date(r.created_at);
+    const day = dayLabel(t);
+    const head = day !== lastDay ? `<div class="rc-day">${escHtml(day)}</div>` : '';
+    lastDay = day;
+    const ref = parseRefundRef(r.receipt_no);
+    return `${head}
+      <div class="rc-row receipt-row" data-refund-id="${escHtml(r.id)}">
+        <div><div class="rc-no">CR ID: ${escHtml(ref.tag || r.receipt_no)}${refundsOffline ? ' (offline)' : ''}</div><div class="rc-time">${ref.original ? '#' + escHtml(ref.original) : ''}</div></div>
+        <div class="rc-amt">${fmtMoney(r.total)}<div class="rc-time">${t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div>
+      </div>`;
+  }).join('');
+  container.querySelectorAll('[data-refund-id]').forEach((el) => { el.onclick = () => openReceiptView(el.dataset.refundId); });
+}
+
+async function loadRefunds() {
+  refundCache = new Map();
+  refundRows = [];
+  refundsOffline = false;
+  let rows = null;
+
+  const chip = document.getElementById('refund-date-chip');
+  if (refundDate) {
+    document.getElementById('refund-date-chip-text').textContent = dayLabel(new Date(`${refundDate}T00:00:00`));
+    chip.classList.remove('hidden');
+  } else {
+    chip.classList.add('hidden');
+  }
+  const dayStart = refundDate ? new Date(`${refundDate}T00:00:00`) : null;
+  const dayEnd = dayStart ? new Date(dayStart.getTime() + 86400000) : null;
+
+  if (navigator.onLine && supabase && Auth.currentShop?.id) {
+    let query = supabase.from('orders').select('*').eq('shop_id', Auth.currentShop.id);
+    if (dayStart) query = query.gte('created_at', dayStart.toISOString()).lt('created_at', dayEnd.toISOString());
+    const { data, error } = await query.order('created_at', { ascending: false }).limit(300);
+    if (!error && data) rows = data;
+  }
+
+  if (!rows) {
+    const local = (await IDB.getReceipts()) || [];
+    rows = local.slice().reverse().filter((r) => !dayStart || (new Date(r.created_at) >= dayStart && new Date(r.created_at) < dayEnd));
+    refundsOffline = true;
+  }
+
+  rows = rows.filter((r) => isRefundStatus(r.order_status));
+  refundRows = rows;
+  rows.forEach((r) => { refundCache.set(String(r.id), r); receiptCache.set(String(r.id), r); }); // openReceiptView reads from receiptCache
+  renderRefundList();
 }
 
 async function employeeName(order) {
@@ -1011,49 +1100,106 @@ async function openReceiptView(orderId) {
   payments = payments || [];
   currentView = { order, items, payments };
 
+  const isRefund = isRefundStatus(order.order_status);
+  const ref = isRefund ? parseRefundRef(order.receipt_no) : null;
+
   const [name, catalog] = await Promise.all([employeeName(order), IDB.getCatalog().catch(() => [])]);
   const skuById = new Map((catalog || []).map((p) => [String(p.id), p.sku]));
   const cur = escHtml(Currency.code);
   const METHOD_LABELS = { cash: 'Cash', mpesa: 'Mobile Money', card: 'Card' };
   const totalQty = items.reduce((s, i) => s + Number(i.quantity || 0), 0);
+  const posName = Terminal.get()?.name || '';
 
-  document.getElementById('rv-title').textContent = order.receipt_no;
+  document.getElementById('rv-title').textContent = isRefund ? `Refund #${ref.tag}` : order.receipt_no;
   document.getElementById('rv-body').innerHTML = `
+    ${isRefund && ref.original ? `<div class="rv-ref">#${escHtml(ref.original)}</div>` : ''}
     <div class="rv-total"><strong>${fmtMoney(order.total)}</strong><span>${cur}</span></div>
     <div class="rv-meta">
-      <div>Receipt: ${escHtml(order.receipt_no)}</div>
+      ${!isRefund ? `<div>Receipt: ${escHtml(order.receipt_no)}</div>` : ''}
       ${name ? `<div>Employee: ${escHtml(name)}</div>` : ''}
+      ${posName ? `<div>POS: ${escHtml(posName)}</div>` : ''}
       <div>Date: ${escHtml(dayLabel(new Date(order.created_at)))} ${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
-      ${order.order_status && order.order_status !== 'completed' ? `<div>Status: ${escHtml(order.order_status)}</div>` : ''}
+      ${!isRefund && order.order_status && order.order_status !== 'completed' ? `<div>Status: ${escHtml(order.order_status)}</div>` : ''}
     </div>
-    <div class="rv-th"><span>Product Price</span><span>Qty</span><span>Total (${cur})</span></div>
-    ${items.length ? items.map((i) => {
-      const sku = skuById.get(String(i.product_id));
-      return `<div class="rv-item">
-        <div>${escHtml(i.product_name || 'Item')}${sku ? ` <small>- ${escHtml(sku)}</small>` : ''}</div>
-        <div class="rv-line"><span>${fmtMoney(i.unit_price)}</span><span>${Number(i.quantity)}</span><span>${fmtMoney(i.total ?? Number(i.quantity) * Number(i.unit_price))}</span></div>
-      </div>`;
-    }).join('') : `<div class="rv-item" style="color:#6b7280;">Item details are not available for this receipt${navigator.onLine ? '.' : ' while offline.'}</div>`}
-    <div class="rv-sum"><span>Subtotal</span><span>${fmtMoney(order.subtotal)}</span></div>
-    ${Number(order.discount_amount) ? `<div class="rv-count"><span>Discount</span><span>-${fmtMoney(order.discount_amount)}</span></div>` : ''}
-    ${Number(order.tax_amount) ? `<div class="rv-count"><span>Tax</span><span>${fmtMoney(order.tax_amount)}</span></div>` : ''}
-    <div class="rv-count"><span>Product: ${items.length}</span><span>Qty: ${totalQty}</span></div>
-    <div class="rv-grand"><div><span>Grand total</span><span>${fmtMoney(order.total)}</span></div></div>
-    ${payments.map((p) => `<div class="rv-pay"><div>${escHtml(METHOD_LABELS[p.payment_method] || String(p.payment_method || '').toUpperCase())}${p.reference_code ? `<small>Ref: ${escHtml(p.reference_code)}</small>` : ''}</div><span>${fmtMoney(p.amount)}</span></div>`).join('')}`;
+    ${isRefund
+      ? `<div class="rv-th"><span>Item</span><span>Qty</span></div>
+         ${items.length ? items.map((i) => `<div class="rv-item"><div class="rv-line"><span>${escHtml(i.product_name || 'Item')}</span><span>${Number(i.quantity)}</span></div></div>`).join('')
+           : '<div class="rv-item" style="color:#6b7280;">Item details are not available.</div>'}
+         <div class="rv-sum"><span>Total</span><span>${fmtMoney(order.total)}</span></div>
+         ${payments.map((p) => `<div class="rv-pay"><div>${escHtml(METHOD_LABELS[p.payment_method] || String(p.payment_method || '').toUpperCase())}</div><span>${fmtMoney(p.amount)}</span></div>`).join('')}`
+      : `<div class="rv-th"><span>Product Price</span><span>Qty</span><span>Total (${cur})</span></div>
+         ${items.length ? items.map((i) => {
+            const sku = skuById.get(String(i.product_id));
+            return `<div class="rv-item">
+              <div>${escHtml(i.product_name || 'Item')}${sku ? ` <small>- ${escHtml(sku)}</small>` : ''}</div>
+              <div class="rv-line"><span>${fmtMoney(i.unit_price)}</span><span>${Number(i.quantity)}</span><span>${fmtMoney(i.total ?? Number(i.quantity) * Number(i.unit_price))}</span></div>
+            </div>`;
+          }).join('') : `<div class="rv-item" style="color:#6b7280;">Item details are not available for this receipt${navigator.onLine ? '.' : ' while offline.'}</div>`}
+         <div class="rv-sum"><span>Subtotal</span><span>${fmtMoney(order.subtotal)}</span></div>
+         ${Number(order.discount_amount) ? `<div class="rv-count"><span>Discount</span><span>-${fmtMoney(order.discount_amount)}</span></div>` : ''}
+         ${Number(order.tax_amount) ? `<div class="rv-count"><span>Tax</span><span>${fmtMoney(order.tax_amount)}</span></div>` : ''}
+         <div class="rv-count"><span>Product: ${items.length}</span><span>Qty: ${totalQty}</span></div>
+         <div class="rv-grand"><div><span>Grand total</span><span>${fmtMoney(order.total)}</span></div></div>
+         ${payments.map((p) => `<div class="rv-pay"><div>${escHtml(METHOD_LABELS[p.payment_method] || String(p.payment_method || '').toUpperCase())}${p.reference_code ? `<small>Ref: ${escHtml(p.reference_code)}</small>` : ''}</div><span>${fmtMoney(p.amount)}</span></div>`).join('')}`}`;
 
+  document.getElementById('btn-rv-refund').classList.toggle('hidden', isRefund || !items.length);
+  document.getElementById('rv-delete-btn').classList.toggle('hidden', !canDeleteReceipt());
   document.getElementById('rv-menu').classList.add('hidden');
   document.getElementById('screen-receipt-view').classList.remove('hidden');
+}
+
+async function deleteCurrentReceipt() {
+  if (!currentView) return;
+  const { order } = currentView;
+  const sure = await UI.confirm(`Delete receipt ${order.receipt_no}? This cannot be undone.`, { title: 'Delete receipt', okLabel: 'DELETE', danger: true });
+  if (!sure) return;
+  try {
+    if (navigator.onLine && supabase) {
+      await supabase.from('payments').delete().eq('order_id', order.id);
+      await supabase.from('order_items').delete().eq('order_id', order.id);
+      const { error } = await supabase.from('orders').delete().eq('id', order.id);
+      if (error) throw error;
+    }
+  } catch (err) {
+    UI.alert('Could not delete this receipt on the server: ' + (err.message || err));
+    return;
+  }
+  try {
+    await IDB.deleteItem('cached_receipts', order.id);
+    await IDB.removeOfflineOrder(order.id);
+  } catch (e) { /* ignore */ }
+  receiptCache.delete(String(order.id));
+  document.getElementById('screen-receipt-view').classList.add('hidden');
+  UI.toast('Receipt deleted');
+  if (isRefundStatus(order.order_status)) loadRefunds(); else loadPastReceipts();
+}
+
+// Switches the active tab inside Manage Sales (Past receipts / Cash management / Refunds)
+function showSalesTab(tab) {
+  currentSalesTab = tab;
+  const titleEl = document.getElementById('sales-title');
+  titleEl.textContent = tab === 'cash' ? 'Cash management' : tab === 'refunds' ? 'Refunds' : 'Past receipts';
+  document.getElementById('btn-receipts-date').classList.toggle('hidden', tab === 'cash');
+  document.getElementById('btn-cm-history').classList.toggle('hidden', tab !== 'cash');
+  document.getElementById('btn-cm-print').classList.toggle('hidden', tab === 'receipts');
+  document.querySelectorAll('#screen-sales .tab-content').forEach((c) => c.classList.add('hidden'));
+  document.getElementById(`tab-sales-${tab}`).classList.remove('hidden');
+  if (tab === 'cash') refreshCashTab();
+  else if (tab === 'refunds') loadRefunds();
+  else loadPastReceipts();
 }
 
 function bindReceiptScreens() {
   const menu = document.getElementById('rv-menu');
   document.getElementById('btn-rv-back').onclick = () => { menu.classList.add('hidden'); document.getElementById('screen-receipt-view').classList.add('hidden'); };
   document.getElementById('btn-rv-menu').onclick = (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); };
+  document.getElementById('btn-rv-refund').onclick = () => { menu.classList.add('hidden'); if (currentView) openRefundSelect(currentView); };
   menu.querySelectorAll('[data-rv]').forEach((b) => {
     b.onclick = async () => {
       menu.classList.add('hidden');
       if (!currentView) return;
       const { order, items, payments } = currentView;
+      if (b.dataset.rv === 'delete') return deleteCurrentReceipt();
       if (b.dataset.rv === 'print') return printReceipt(order, items, payments);
       let email = '';
       if (b.dataset.rv === 'send') {
@@ -1064,30 +1210,260 @@ function bindReceiptScreens() {
     };
   });
 
-  // title dropdown: Past receipts / Cash management
+  // Manage Sales hub: Past Receipts / Cash Management
+  document.getElementById('msh-row-receipts').onclick = () => { Router.navigate('sales'); showSalesTab('receipts'); };
+  document.getElementById('msh-row-cash').onclick = () => { Router.navigate('sales'); showSalesTab('cash'); };
+
+  // title dropdown: Past receipts / Cash management / Refunds
   const titleMenu = document.getElementById('sales-title-menu');
   document.getElementById('sales-title-btn').onclick = (e) => { e.stopPropagation(); titleMenu.classList.toggle('hidden'); };
   titleMenu.querySelectorAll('[data-sales-tab]').forEach((b) => {
-    b.onclick = () => {
-      const tab = b.dataset.salesTab;
-      titleMenu.classList.add('hidden');
-      document.getElementById('sales-title').textContent = tab === 'cash' ? 'Cash management' : 'Past receipts';
-      document.getElementById('btn-receipts-date').classList.toggle('hidden', tab === 'cash');
-      document.getElementById('btn-cm-history').classList.toggle('hidden', tab !== 'cash');
-      document.getElementById('btn-cm-print').classList.toggle('hidden', tab !== 'cash');
-      document.querySelectorAll('#screen-sales .tab-content').forEach((c) => c.classList.add('hidden'));
-      document.getElementById(`tab-sales-${tab}`).classList.remove('hidden');
-      if (tab === 'cash') refreshCashTab(); else loadPastReceipts();
-    };
+    b.onclick = () => { titleMenu.classList.add('hidden'); showSalesTab(b.dataset.salesTab); };
   });
   document.addEventListener('click', () => { menu.classList.add('hidden'); titleMenu.classList.add('hidden'); });
 
-  // search + date
+  // search + date (Past receipts)
   document.getElementById('inp-receipt-search').oninput = (e) => { receiptQuery = e.target.value; renderReceiptList(); };
   const dateInput = document.getElementById('inp-receipt-date');
-  document.getElementById('btn-receipts-date').onclick = () => { try { dateInput.showPicker(); } catch (err) { dateInput.click(); } };
-  dateInput.onchange = () => { receiptDate = dateInput.value; loadPastReceipts(); };
   document.getElementById('btn-clear-receipt-date').onclick = () => { receiptDate = ''; dateInput.value = ''; loadPastReceipts(); };
+
+  // search + date (Refunds)
+  document.getElementById('inp-refund-search').oninput = (e) => { refundQuery = e.target.value; renderRefundList(); };
+  const refundDateInput = document.getElementById('inp-refund-date');
+  document.getElementById('btn-clear-refund-date').onclick = () => { refundDate = ''; refundDateInput.value = ''; loadRefunds(); };
+
+  document.getElementById('btn-receipts-date').onclick = () => {
+    const input = currentSalesTab === 'refunds' ? refundDateInput : dateInput;
+    try { input.showPicker(); } catch (err) { input.click(); }
+  };
+  dateInput.onchange = () => { receiptDate = dateInput.value; loadPastReceipts(); };
+  refundDateInput.onchange = () => { refundDate = refundDateInput.value; loadRefunds(); };
+
+  // Refunds: print the currently filtered list (runs before Cash management's own print handler)
+  document.getElementById('btn-cm-print').addEventListener('click', (e) => {
+    if (currentSalesTab === 'refunds') { e.stopImmediatePropagation(); printRefundsListReport(); }
+  }, true);
+
+  bindRefundSelectScreen();
+}
+
+// =========================================================================
+// Refunds: pick items from a receipt, create a refund, show its receipt
+// =========================================================================
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+let refundSource = null;         // { order, items, payments }
+let refundSelections = new Map(); // itemIndex -> { productId, name, qty, price, note }
+
+function refundTotalSoFar() {
+  let t = 0;
+  refundSelections.forEach((s) => { t += r2(s.qty * s.price); });
+  return r2(t);
+}
+
+function renderRefundSelectRows() {
+  const wrap = document.getElementById('rf-items');
+  const items = refundSource.items;
+  wrap.innerHTML = items.map((i, idx) => {
+    const sel = refundSelections.get(idx);
+    const qty = Number(i.quantity) || 0;
+    const price = Number(i.unit_price) || 0;
+    return `
+    <div class="rf-row" data-idx="${idx}">
+      <label class="rf-check" data-role="check"><input type="checkbox" data-idx="${idx}" ${sel ? 'checked' : ''}></label>
+      <div class="rf-info" data-role="info">
+        <div class="rf-name">${escHtml(i.product_name || 'Item')}${sel ? `<span class="rf-sub">Refund x ${sel.qty}</span>` : ''}</div>
+      </div>
+      <div class="rf-qty">x ${qty}</div>
+      <div class="rf-price">${fmtMoney(price)}</div>
+    </div>`;
+  }).join('');
+
+  wrap.querySelectorAll('.rf-row').forEach((row) => {
+    const idx = Number(row.dataset.idx);
+    row.querySelector('[data-role="info"]').onclick = () => openRefundItemEditor(idx);
+    row.querySelector('input[type="checkbox"]').onclick = (e) => {
+      e.stopPropagation();
+      const i = refundSource.items[idx];
+      if (e.target.checked) {
+        refundSelections.set(idx, { productId: i.product_id, name: i.product_name, qty: Number(i.quantity) || 1, price: Number(i.unit_price) || 0, note: '' });
+      } else {
+        refundSelections.delete(idx);
+      }
+      renderRefundSelectRows();
+      updateRefundTotals();
+    };
+  });
+}
+
+function updateRefundTotals() {
+  const order = refundSource.order;
+  document.getElementById('rf-discount').textContent = '0.00';
+  document.getElementById('rf-tax').textContent = '0.00';
+  document.getElementById('rf-total').textContent = fmtMoney(order.total);
+  const amt = refundTotalSoFar();
+  document.getElementById('rf-refund-amt').textContent = fmtMoney(amt);
+  document.getElementById('btn-rf-submit').disabled = amt <= 0;
+}
+
+function openRefundSelect(view) {
+  refundSource = { order: view.order, items: view.items, payments: view.payments };
+  refundSelections = new Map();
+  document.getElementById('rf-receipt-label').textContent = `Receipt: ${view.order.receipt_no}`;
+  renderRefundSelectRows();
+  updateRefundTotals();
+  document.getElementById('screen-receipt-view').classList.add('hidden');
+  document.getElementById('screen-refund-select').classList.remove('hidden');
+}
+
+function openRefundItemEditor(idx) {
+  const i = refundSource.items[idx];
+  const maxQty = Number(i.quantity) || 1;
+  const existing = refundSelections.get(idx);
+  document.getElementById('qs-rf-edit')?.remove();
+  const wrap = document.createElement('div');
+  wrap.id = 'qs-rf-edit';
+  wrap.className = 'rf-edit-backdrop';
+  wrap.innerHTML = `
+    <div class="rf-edit-card">
+      <div class="rf-edit-head"><h3>${escHtml(i.product_name || 'Item')}</h3><button type="button" id="rf-edit-x" aria-label="Close">&times;</button></div>
+      <div class="rf-edit-label">Quantity</div>
+      <div class="rf-stepper">
+        <button type="button" id="rf-qty-minus">-</button>
+        <input type="number" id="rf-qty-input" inputmode="numeric" min="1" max="${maxQty}" value="${existing ? existing.qty : maxQty}" />
+        <button type="button" id="rf-qty-plus">+</button>
+      </div>
+      <div class="rf-edit-label">Price</div>
+      <div class="rf-edit-field"><input type="number" inputmode="decimal" step="0.01" id="rf-price-input" value="${existing ? existing.price : (Number(i.unit_price) || 0)}" /></div>
+      <div class="rf-edit-label">Note</div>
+      <div class="rf-edit-field"><input type="text" id="rf-note-input" value="${escHtml(existing ? existing.note : '')}" placeholder="Reason (optional)" /></div>
+      <button type="button" class="rf-edit-save" id="rf-edit-save">SAVE</button>
+    </div>`;
+  document.body.appendChild(wrap);
+
+  const qtyInput = wrap.querySelector('#rf-qty-input');
+  const clampQty = () => {
+    let v = Math.round(Number(qtyInput.value)) || 1;
+    if (v < 1) v = 1;
+    if (v > maxQty) v = maxQty;
+    qtyInput.value = v;
+  };
+  wrap.querySelector('#rf-qty-minus').onclick = () => { qtyInput.value = Math.max(1, (Number(qtyInput.value) || 1) - 1); };
+  wrap.querySelector('#rf-qty-plus').onclick = () => { qtyInput.value = Math.min(maxQty, (Number(qtyInput.value) || 1) + 1); };
+  qtyInput.onchange = clampQty;
+
+  const close = () => wrap.remove();
+  wrap.querySelector('#rf-edit-x').onclick = close;
+  wrap.onclick = (e) => { if (e.target === wrap) close(); };
+
+  wrap.querySelector('#rf-edit-save').onclick = () => {
+    clampQty();
+    const qty = Number(qtyInput.value) || 1;
+    const price = Number(wrap.querySelector('#rf-price-input').value) || 0;
+    const note = wrap.querySelector('#rf-note-input').value.trim();
+    refundSelections.set(idx, { productId: i.product_id, name: i.product_name, qty, price, note });
+    close();
+    renderRefundSelectRows();
+    updateRefundTotals();
+  };
+}
+
+// Writes the refund directly to the orders / order_items / payments tables (no server RPC for refunds
+// exists yet, so this mirrors the direct-insert fallback already used for sales).
+async function commitRefundTransaction() {
+  if (!Shift.allowsSales()) {
+    window.dispatchEvent(new CustomEvent('qs:need-shift'));
+    UI.alert('Start a shift before processing a refund.');
+    return null;
+  }
+  const items = [...refundSelections.values()];
+  if (!items.length) return null;
+  const origOrder = refundSource.order;
+  const total = r2(items.reduce((s, i) => s + i.qty * i.price, 0));
+  const suffix = Date.now().toString(36).toUpperCase().slice(-6);
+  const refundNo = `${origOrder.receipt_no}-RF-${suffix}`;
+  const orderId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  const orderPayload = {
+    id: orderId,
+    shop_id: Auth.currentShop?.id,
+    cashier_id: Auth.currentUser?.id,
+    customer_id: origOrder.customer_id || null,
+    shift_id: Shift.state.shift?.id || null,
+    receipt_no: refundNo,
+    subtotal: total,
+    discount_amount: 0,
+    tax_amount: 0,
+    total,
+    order_status: 'refunded',
+    service_type: origOrder.service_type || 'walk_in',
+    synced_from_offline: !navigator.onLine,
+    offline_created_at: !navigator.onLine ? nowIso : null,
+    created_at: nowIso,
+  };
+  const itemsPayload = items.map((i) => ({
+    id: crypto.randomUUID(), order_id: orderId, product_id: i.productId, product_name: i.name,
+    quantity: i.qty, unit_price: i.price, cost_price: 0, tax_rate: 0, discount_amount: 0, total: r2(i.qty * i.price),
+  }));
+  const paymentsPayload = [{
+    id: crypto.randomUUID(), order_id: orderId, payment_method: 'cash', amount: total,
+    reference_no: null, reference_code: null, created_at: nowIso,
+  }];
+  const fullOrder = { ...orderPayload, items: itemsPayload, payments: paymentsPayload };
+
+  let pushedOnline = false;
+  if (navigator.onLine && supabase) {
+    try {
+      const { error: orderErr } = await supabase.from('orders').insert([orderPayload]);
+      if (!orderErr) {
+        if (itemsPayload.length) await supabase.from('order_items').insert(itemsPayload);
+        await supabase.from('payments').insert(paymentsPayload);
+        pushedOnline = true;
+      }
+    } catch (e) { pushedOnline = false; }
+  }
+  if (!pushedOnline) await IDB.saveOfflineRefund(fullOrder);
+  await IDB.saveReceipt(fullOrder);
+  return { order: fullOrder, synced: pushedOnline };
+}
+
+function bindRefundSelectScreen() {
+  document.getElementById('btn-rf-back').onclick = () => {
+    document.getElementById('screen-refund-select').classList.add('hidden');
+    document.getElementById('screen-receipt-view').classList.remove('hidden');
+  };
+  document.getElementById('btn-rf-submit').onclick = async () => {
+    const amt = refundTotalSoFar();
+    if (amt <= 0) return;
+    const sure = await UI.confirm('Are you sure you want to create refund?', { title: 'Create Refund', okLabel: 'YES', cancelLabel: 'CANCEL' });
+    if (!sure) return;
+    const btn = document.getElementById('btn-rf-submit');
+    btn.disabled = true; btn.textContent = 'PROCESSING...';
+    try {
+      const result = await commitRefundTransaction();
+      btn.disabled = false; btn.textContent = 'REFUND';
+      if (!result) return;
+      receiptCache.set(String(result.order.id), result.order);
+      document.getElementById('screen-refund-select').classList.add('hidden');
+      await openReceiptView(result.order.id);
+      UI.toast(result.synced ? 'Refund created' : 'Refund saved offline - it will sync when online');
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'REFUND';
+      UI.alert('Could not create the refund: ' + (err.message || err));
+    }
+  };
+}
+
+function printRefundsListReport() {
+  if (!refundRows.length) return UI.alert('No refunds to print.');
+  const rows = refundRows.map((r) => {
+    const ref = parseRefundRef(r.receipt_no);
+    return `<tr><td>${escHtml(ref.tag || r.receipt_no)}</td><td>${ref.original ? '#' + escHtml(ref.original) : ''}</td><td style="text-align:right;">${fmtMoney(r.total)}</td></tr>`;
+  }).join('');
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Refunds</title>
+  <style>body{font-family:monospace;font-size:12px;color:#000;}h3{text-align:center;}table{width:100%;border-collapse:collapse;}td,th{padding:3px 4px;border-bottom:1px solid #ccc;}</style></head>
+  <body><h3>Refunds</h3><table><thead><tr><th>CR ID</th><th>Receipt</th><th style="text-align:right;">Amount</th></tr></thead><tbody>${rows}</tbody></table></body></html>`;
+  printHtmlDoc(html);
 }
 
 // Cash Management tab: see js/cash-mgmt.js
@@ -1116,14 +1492,16 @@ function populateInventoryDropdowns() {
 function bindTerminalActions() {
   const drawer = document.getElementById('side-drawer');
   const backdrop = document.getElementById('drawer-backdrop');
-  const openDrawer = document.getElementById('btn-open-drawer');
 
-  if (openDrawer && drawer && backdrop) {
+  document.querySelectorAll('#btn-open-drawer, #btn-sales-hub-menu').forEach((openDrawer) => {
+    if (!openDrawer || !drawer || !backdrop) return;
     openDrawer.onclick = (e) => {
       e.preventDefault();
       drawer.classList.add('active');
       backdrop.classList.add('active');
     };
+  });
+  if (drawer && backdrop) {
     backdrop.onclick = () => {
       drawer.classList.remove('active');
       backdrop.classList.remove('active');

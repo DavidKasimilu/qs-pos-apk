@@ -256,6 +256,47 @@
 .pin-key-btn svg, .pin-key-btn i { width: clamp(24px, 4vh, 36px); height: clamp(24px, 4vh, 36px); }
 #btn-pin-clear { font-size: clamp(0.95rem, 2.4vh, 1.2rem) !important; }
 
+/* ---- Refund: item picker ---- */
+.rf-row { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #e5e7eb; cursor: pointer; }
+.rf-row:active { background: #f8fafc; }
+.rf-check { flex-shrink: 0; padding-top: 2px; }
+.rf-check input { width: 22px; height: 22px; accent-color: var(--primary-teal); }
+.rf-info { flex: 1; min-width: 0; }
+.rf-name { font-size: 1.05rem; color: #1f2937; }
+.rf-sub { display: block; font-size: 0.85rem; color: #b45309; font-weight: 600; margin-top: 3px; }
+.rf-qty { flex-shrink: 0; width: 46px; text-align: center; color: #374151; font-size: 1rem; }
+.rf-price { flex-shrink: 0; width: 70px; text-align: right; color: #1f2937; font-size: 1.05rem; }
+.rf-footer { border-top: 1px solid #e5e7eb; padding: 4px 16px calc(14px + var(--sab, 0px)); background: #fff; }
+.rf-frow { display: flex; justify-content: space-between; padding: 7px 0; font-size: 1rem; color: #374151; }
+.rf-frow.rf-strong { font-weight: 700; color: #111827; font-size: 1.05rem; }
+.rf-go { margin-top: 10px; }
+.rf-go:disabled { opacity: 0.45; }
+
+/* Refund item edit modal */
+.rf-edit-backdrop { position: fixed; inset: 0; z-index: 9800; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.rf-edit-card { background: #fff; width: 100%; max-width: 380px; border-radius: 6px; padding: 20px 20px 10px; }
+.rf-edit-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.rf-edit-head h3 { font-size: 1.1rem; font-weight: 600; color: #1f2937; }
+.rf-edit-head button { background: none; border: 0; color: #6b7280; width: 32px; height: 32px; }
+.rf-edit-label { font-size: 0.9rem; color: #6b7280; margin-bottom: 8px; }
+.rf-stepper { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+.rf-stepper button { width: 40px; height: 40px; border-radius: 4px; border: 0; background: #f1f5f9; color: #1f2937; font-size: 1.2rem; font-weight: 700; }
+.rf-stepper button:active { background: #e2e8f0; }
+.rf-stepper input { flex: 1; text-align: center; border: 1px solid #cbd5e1; border-radius: 4px; padding: 9px 4px; font-size: 1.05rem; }
+.rf-edit-field { margin-bottom: 16px; }
+.rf-edit-field input { width: 100%; box-sizing: border-box; border: 0; border-bottom: 1.5px solid #cbd5e1; padding: 8px 2px; font-size: 1.05rem; outline: none; }
+.rf-edit-field input:focus { border-bottom-color: var(--primary-teal); }
+.rf-edit-save { display: block; width: 100%; height: 48px; margin: 4px 0 18px; background: var(--primary-teal-dark, #0f172a); color: #fff; border: 0; border-radius: 4px; font-weight: 700; letter-spacing: .4px; }
+
+/* ---- Cash drawer report ---- */
+.cdr-table { width: 100%; border-collapse: collapse; }
+.cdr-table th { text-align: left; font-size: 0.85rem; color: #374151; font-weight: 600; padding: 12px 10px; border-bottom: 1px solid #e5e7eb; }
+.cdr-table th:not(:first-child) { text-align: right; }
+.cdr-table td { padding: 12px 10px; font-size: 0.95rem; color: #1f2937; border-bottom: 1px solid #f1f5f9; }
+.cdr-table td:not(:first-child) { text-align: right; }
+.cdr-pos { color: #166534; }
+.cdr-neg { color: #b91c1c; }
+
 /* ---- Cash management ---- */
 .cm-page { background: #eef1f5; padding: 12px 12px 24px; }
 .cm-actions { display: flex; gap: 12px; margin-bottom: 10px; }

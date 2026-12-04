@@ -10,6 +10,7 @@ export const Router = {
       forgot: document.getElementById('screen-forgot'),
       'reset-password': document.getElementById('screen-reset-password'),
       pos: document.getElementById('screen-pos'),
+      'sales-hub': document.getElementById('screen-sales-hub'),
       sales: document.getElementById('screen-sales'),
       products: document.getElementById('screen-products'),
       inventory: document.getElementById('screen-inventory'),

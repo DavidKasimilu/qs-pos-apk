@@ -1,6 +1,6 @@
 export const IDB = {
   dbName: 'qs_mobile_pos_db',
-  dbVersion: 5,
+  dbVersion: 6,
   db: null,
 
   async init() {
@@ -19,6 +19,7 @@ export const IDB = {
           'cached_inventory',
           'cached_customers',
           'offline_orders',
+          'offline_refunds',
           'cached_receipts',
           'cash_shifts',
           'inventory_logs',
@@ -46,7 +47,7 @@ export const IDB = {
               store.createIndex('phone', 'phone', { unique: false });
             }
 
-            if (storeName === 'offline_orders' || storeName === 'cached_receipts') {
+            if (storeName === 'offline_orders' || storeName === 'offline_refunds' || storeName === 'cached_receipts') {
               store.createIndex('receipt_no', 'receipt_no', { unique: false });
               store.createIndex('shop_id', 'shop_id', { unique: false });
             }
@@ -218,6 +219,9 @@ export const IDB = {
   async saveOfflineOrder(order) { return this.putItem('offline_orders', order); },
   async getPendingOrders() { return this.getAll('offline_orders'); },
   async removeOfflineOrder(orderId) { return this.deleteItem('offline_orders', orderId); },
+  async saveOfflineRefund(order) { return this.putItem('offline_refunds', order); },
+  async getPendingRefunds() { return this.getAll('offline_refunds'); },
+  async removeOfflineRefund(orderId) { return this.deleteItem('offline_refunds', orderId); },
   async getReceipts() { return this.getAll('cached_receipts'); },
   async saveReceipt(receipt) { return this.putItem('cached_receipts', receipt); },
 

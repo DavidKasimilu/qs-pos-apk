@@ -71,7 +71,6 @@ html.tablet-wide #screen-pos > .pos-top-appbar,
 html.tablet-wide #screen-pos > .pos-charge-bar,
 html.tablet-wide #screen-pos > .pos-filter-subbar,
 html.tablet-wide #screen-pos > #search-input-wrap { display: none !important; }
-html.tablet-wide #connection-status-pill { grid-column: 1 / -1; grid-row: 1; }
 html.tablet-wide #tablet-sales { display: contents; }
 
 .tb-cats { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; background: #fff; border-right: 1px solid #e5e7eb; min-height: 0; }

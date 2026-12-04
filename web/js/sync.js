@@ -328,6 +328,67 @@ export const SyncEngine = {
         await IDB.saveReceipt(order);
       }
 
+      // 3. Process Pending Offline Refunds (no server RPC for these yet: direct table inserts only,
+      //    never routed through process_pos_sale which is written for sales, not returns).
+      const pendingRefunds = await IDB.getPendingRefunds();
+      for (const refund of pendingRefunds) {
+        const orderPayload = {
+          id: refund.id,
+          shop_id: refund.shop_id,
+          cashier_id: refund.cashier_id,
+          customer_id: refund.customer_id,
+          shift_id: refund.shift_id || null,
+          receipt_no: refund.receipt_no,
+          subtotal: refund.subtotal,
+          discount_amount: refund.discount_amount || 0,
+          tax_amount: refund.tax_amount || 0,
+          total: refund.total,
+          order_status: refund.order_status || 'refunded',
+          service_type: refund.service_type || 'walk_in',
+          synced_from_offline: true,
+          offline_created_at: refund.offline_created_at || refund.created_at,
+          created_at: refund.created_at || new Date().toISOString()
+        };
+
+        try {
+          const { error: orderErr } = await supabase.from('orders').upsert([orderPayload]);
+          if (orderErr) {
+            console.warn('[Sync] Refund push error:', orderErr.message);
+            continue;
+          }
+          const itemsPayload = (refund.items || []).map((item) => ({
+            id: item.id || crypto.randomUUID(),
+            order_id: refund.id,
+            product_id: item.product_id,
+            product_name: item.product_name,
+            unit_price: item.unit_price,
+            cost_price: item.cost_price || 0,
+            quantity: item.quantity,
+            tax_rate: item.tax_rate || 0,
+            discount_amount: item.discount_amount || 0,
+            total: item.total
+          }));
+          if (itemsPayload.length) await supabase.from('order_items').upsert(itemsPayload);
+
+          const paymentsPayload = (refund.payments || []).map((pay) => ({
+            id: pay.id || crypto.randomUUID(),
+            order_id: refund.id,
+            amount: pay.amount,
+            payment_method: pay.payment_method || 'cash',
+            reference_no: pay.reference_no || null,
+            reference_code: pay.reference_code || pay.reference_no || null,
+            created_at: pay.created_at || refund.created_at || new Date().toISOString()
+          }));
+          if (paymentsPayload.length) await supabase.from('payments').upsert(paymentsPayload);
+        } catch (err) {
+          console.warn('[Sync] Refund push exception:', err);
+          continue;
+        }
+
+        await IDB.removeOfflineRefund(refund.id);
+        await IDB.saveReceipt(refund);
+      }
+
       window.dispatchEvent(new CustomEvent('sync-completed', { detail: { success: true } }));
     } catch (e) {
       console.warn('[Sync] Background sync exception:', e);

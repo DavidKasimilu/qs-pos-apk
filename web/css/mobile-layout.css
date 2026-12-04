@@ -501,6 +501,7 @@
 .rc-row .rc-time { font-size: .95rem; color: #6b7280; margin-top: 2px; }
 .rc-empty { text-align: center; padding: 40px 20px; color: var(--text-muted); }
 
+.rv-ref { text-align: right; padding: 10px 16px 0; color: #b91c1c; font-weight: 700; font-size: 1rem; }
 .rv-total { text-align: center; padding: 22px 12px 14px; border-bottom: 1px solid #d1d5db; }
 .rv-total strong { display: block; font-size: 2.3rem; font-weight: 600; color: #1f2937; }
 .rv-total span { display: block; margin-top: 10px; color: #374151; font-size: 1.1rem; }
