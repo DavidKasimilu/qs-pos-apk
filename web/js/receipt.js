@@ -1,9 +1,12 @@
-// Receipt printing through the phone's print dialog (works with Android print services such as RawBT
-// or a paired thermal printer). Layout is sized for 58mm or 80mm paper.
+// Receipt printing. The same receipt is built two ways:
+//   - buildReceiptHtml(): for the phone's print dialog (and the PDF / share features)
+//   - buildReceiptDoc():  for direct ESC/POS printing (Bluetooth, WiFi, RawBT) - see js/printing.js
+// Layout is sized for 58mm or 80mm paper.
 import { Auth } from './auth.js';
 import { Currency } from './currency.js';
 import { Prefs } from './prefs.js';
-import { UI } from './ui.js';
+import { Doc, docFromHtml } from './escpos.js';
+import { runJob, printToPrinter } from './printing.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const METHODS = { cash: 'Cash', mpesa: 'Mobile Money', card: 'Card' };
@@ -69,58 +72,100 @@ export function buildReceiptHtml(order, items, payments, paperWidth) {
 </body></html>`;
 }
 
-export function printReceipt(order, items, payments) {
-  const { paperWidth } = Prefs.get();
-  const html = buildReceiptHtml(order, items, payments, paperWidth);
+// ---------------------------------------------------------------------------
+// ESC/POS version of the receipt (same content as the HTML one above)
+// ---------------------------------------------------------------------------
+export function buildReceiptDoc(order, items, payments, chars, printer) {
+  const d = new Doc(chars);
+  const shop = Auth.currentShop || {};
+  const cashier = order.cashier_id && order.cashier_id === Auth.currentUser?.id
+    ? (Auth.currentProfile?.full_name || '') : '';
 
-  document.getElementById('qs-print-frame')?.remove();
-  const frame = document.createElement('iframe');
-  frame.id = 'qs-print-frame';
-  frame.setAttribute('aria-hidden', 'true');
-  frame.style.cssText = 'position:fixed; right:0; bottom:0; width:0; height:0; border:0; visibility:hidden;';
-  document.body.appendChild(frame);
+  d.center(shop.name || 'QuickSell POS', { bold: true, big: !!(printer && printer.styledHeader) });
+  if (shop.address) d.center(shop.address);
+  if (shop.phone) d.center('Tel: ' + shop.phone);
+  d.rule();
+  d.row('Receipt', String(order.receipt_no ?? ''));
+  d.row('Date', new Date(order.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }));
+  if (cashier) d.row('Served by', cashier);
 
-  const doc = frame.contentWindow.document;
-  doc.open();
-  doc.write(html);
-  doc.close();
+  const cust = order.customer && order.customer.name ? order.customer : null;
+  if (cust) {
+    d.rule();
+    d.row('Customer', cust.name);
+    if (cust.phone) d.row('Phone', cust.phone);
+    if (addr(cust)) d.text('Address: ' + addr(cust));
+    if (cust.email) d.text('Email: ' + cust.email);
+  }
 
-  setTimeout(() => {
-    try {
-      frame.contentWindow.focus();
-      frame.contentWindow.print();
-    } catch (err) {
-      UI.alert('Could not open the print dialog: ' + err.message);
-    }
-    setTimeout(() => frame.remove(), 60000);
-  }, 300);
+  d.rule();
+  if (!(items || []).length) d.text('No item details');
+  (items || []).forEach((i) => {
+    d.text(i.product_name || 'Item', { bold: true });
+    if (i.remark) d.text('Remark: ' + i.remark);
+    d.row(`${Number(i.quantity)} x ${Currency.fmt(i.unit_price)}`, Currency.fmt(i.total ?? Number(i.quantity) * Number(i.unit_price)));
+  });
+
+  d.rule();
+  d.row('Subtotal', Currency.fmt(order.subtotal));
+  if (Number(order.discount_amount)) d.row('Discount', '-' + Currency.fmt(order.discount_amount));
+  if (Number(order.tax_amount)) d.row('Tax', Currency.fmt(order.tax_amount));
+  d.row(`TOTAL (${Currency.code})`, Currency.fmt(order.total), { bold: true });
+  d.rule();
+  (payments || []).forEach((p) => {
+    d.row(METHODS[p.payment_method] || String(p.payment_method || '').toUpperCase(), Currency.fmt(p.amount));
+    if (p.reference_code) d.text('Ref: ' + p.reference_code);
+  });
+  d.rule();
+  d.center('Thank you for shopping with us!');
+  return d;
 }
 
+// ---------------------------------------------------------------------------
+// printing entry points (used all over the app)
+// ---------------------------------------------------------------------------
+const paperOf = (printer) => (printer && printer.paperWidth) || Prefs.get().paperWidth;
 
+function receiptJob(order, items, payments) {
+  return {
+    html: (printer) => buildReceiptHtml(order, items, payments, paperOf(printer)),
+    doc: (chars, printer) => buildReceiptDoc(order, items, payments, chars, printer),
+  };
+}
+
+// opts.auto: called right after a sale is paid (only printers with "Automatically print receipt" are used)
+export function printReceipt(order, items, payments, opts = {}) {
+  return runJob(receiptJob(order, items, payments), { auto: !!opts.auto });
+}
+
+// shift report, cash drawer report, refunds list... any HTML page: printed as text on thermal printers
 export function printHtmlDoc(html) {
-  document.getElementById('qs-print-frame')?.remove();
-  const frame = document.createElement('iframe');
-  frame.id = 'qs-print-frame';
-  frame.setAttribute('aria-hidden', 'true');
-  frame.style.cssText = 'position:fixed; right:0; bottom:0; width:0; height:0; border:0; visibility:hidden;';
-  document.body.appendChild(frame);
-  const doc = frame.contentWindow.document;
-  doc.open(); doc.write(html); doc.close();
-  setTimeout(() => {
-    try { frame.contentWindow.focus(); frame.contentWindow.print(); }
-    catch (err) { UI.alert('Could not open the print dialog: ' + err.message); }
-    setTimeout(() => frame.remove(), 60000);
-  }, 300);
+  return runJob({ html: () => html, doc: (chars) => docFromHtml(html, chars) }, { report: true });
 }
 
-export function printTestReceipt() {
+// Test print for one printer (the Settings > Printers form passes the printer being edited).
+// Throws when the printer cannot be reached.
+export function printTestReceipt(printer) {
   const now = new Date().toISOString();
-  printReceipt(
-    { receipt_no: 'TEST-0001', created_at: now, cashier_id: Auth.currentUser?.id, subtotal: 350, discount_amount: 0, tax_amount: 0, total: 350 },
-    [
-      { product_name: 'Sample item A', quantity: 2, unit_price: 100, total: 200 },
-      { product_name: 'Sample item B', quantity: 1, unit_price: 150, total: 150 },
-    ],
-    [{ payment_method: 'cash', amount: 350 }]
-  );
+  const order = { receipt_no: 'TEST-0001', created_at: now, cashier_id: Auth.currentUser?.id, subtotal: 350, discount_amount: 0, tax_amount: 0, total: 350 };
+  const items = [
+    { product_name: 'Sample item A', quantity: 2, unit_price: 100, total: 200 },
+    { product_name: 'Sample item B', quantity: 1, unit_price: 150, total: 150 },
+  ];
+  const payments = [{ payment_method: 'cash', amount: 350 }];
+  const job = receiptJob(order, items, payments);
+  if (printer) {
+    // a line of digits shows how many characters fit on the paper
+    const inner = job.doc;
+    job.doc = (chars, pr) => {
+      const d = inner(chars, pr);
+      d.blank();
+      d.center((pr && pr.name) ? `Printer: ${pr.name}` : 'Test print');
+      d.text('1234567890'.repeat(10).slice(0, chars));
+      d.center('Test print OK');
+      return d;
+    };
+    return printToPrinter(printer, job);
+  }
+  return runJob(job, {});
 }

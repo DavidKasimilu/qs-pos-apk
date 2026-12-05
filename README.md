@@ -49,6 +49,15 @@ What the patches do:
 - `orientation`: `portrait` (same as the PWA manifest). Use `unspecified` to allow rotation.
 - `targetSdk`: 34 keeps the same layout as the PWA on Android 15. Move to 35+ (and add edge-to-edge insets) before a Play Store release.
 
+## Printing
+
+Settings > Printers > (+): choose a connection (Bluetooth, Network/WiFi, RawBT or Phone print dialog), pick the model and paper width, press **Test print**, then **SAVE**.
+- **Bluetooth**: pair the printer once in Android Bluetooth settings (the app has a *Pair new* shortcut), then choose it in the list. Android 12+ asks for "Nearby devices" the first time.
+- **Network/WiFi**: the printer and the phone must be on the same network; port is normally 9100.
+- Unknown model? Choose **Generic ESC/POS**. Garbled text or wrong width: change *Characters per line*. Other languages / logos: use *Print mode: Image*.
+- Direct printing only works inside the Android app; the web (PWA) version uses the phone print dialog.
+- When you re-sync `web/` from the PWA repo, keep `js/escpos.js` and `js/printing.js`, and the printing parts of `js/receipt.js`, `js/settings-ui.js`, `js/checkout.js` and `js/cash-mgmt.js`.
+
 ## Notes
 
 - The app runs from `https://localhost` inside the app, so it has its own storage: sign in once on first launch (data from the browser/PWA version is not shared).

@@ -174,7 +174,12 @@ export const Shift = {
       const { data, error } = await supabase.rpc('close_shift', {
         p_shift_id: s.id, p_actual_cash: countedCash, p_notes: notes || null,
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (countedCash === null && /null value|not-null|actual_cash|required|numeric/i.test(String(error.message))) {
+          throw new Error('The server still requires a cash count. Run supabase/03_optional_closing_cash.sql in the Supabase SQL editor once, then try again.');
+        }
+        throw new Error(error.message);
+      }
       await this.refresh();
       return data.shift;
     } finally {
@@ -329,13 +334,15 @@ export const Shift = {
     actions.innerHTML = `<button type="button" id="qs-shift-close-btn" class="btn-primary-blue btn-danger">CLOSE SHIFT / END OF DAY</button>`;
     actions.querySelector('#qs-shift-close-btn').onclick = () => {
       actions.innerHTML = `
-        <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:6px;">Cash counted in the drawer (${cur})</label>
+        <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:6px;">Cash counted in the drawer (${cur}) &middot; optional</label>
         <input id="qs-close-cash" type="number" inputmode="decimal" min="0" step="0.01" placeholder="${money(t.expected_cash)}" style="width:100%; box-sizing:border-box; padding:12px; font-size:1.1rem; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:12px;" />
         <input id="qs-close-notes" type="text" maxlength="200" placeholder="Note (optional)" style="width:100%; box-sizing:border-box; padding:12px; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:14px;" />
         <button type="button" id="qs-close-confirm" class="btn-primary-blue btn-danger">CONFIRM CLOSE</button>`;
       actions.querySelector('#qs-close-confirm').onclick = async () => {
-        const counted = parseFloat(actions.querySelector('#qs-close-cash').value);
-        if (Number.isNaN(counted) || counted < 0) return UI.alert('Enter the cash counted in the drawer.');
+        // optional: leave it empty to close the shift without counting the cash
+        const rawCash = actions.querySelector('#qs-close-cash').value.trim();
+        const counted = rawCash === '' ? null : parseFloat(rawCash);
+        if (counted !== null && (Number.isNaN(counted) || counted < 0)) return UI.alert('Enter a valid cash amount, or leave the field empty to close without counting.');
         const btn = actions.querySelector('#qs-close-confirm');
         btn.disabled = true; btn.textContent = 'CLOSING...';
         try {
@@ -343,9 +350,12 @@ export const Shift = {
           if (!closed) { btn.disabled = false; btn.textContent = 'CONFIRM CLOSE'; return; }
           wrap.remove();
           const diff = Number(closed.cash_variance) || 0;
+          const cashLines = closed.actual_cash == null
+            ? '\nCash count: skipped'
+            : `\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${currency()}`;
           showNotice({
             title: 'Shift closed',
-            message: `Total sales: ${money(closed.totals?.total_sales)} ${currency()}\nExpected cash: ${money(closed.expected_cash)}\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${currency()}`,
+            message: `Total sales: ${money(closed.totals?.total_sales)} ${currency()}\nExpected cash: ${money(closed.expected_cash)}${cashLines}`,
           });
         } catch (err) {
           UI.alert(err.message);

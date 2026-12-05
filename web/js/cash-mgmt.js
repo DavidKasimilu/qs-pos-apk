@@ -239,8 +239,10 @@ function closeSubs() { SUBS.forEach((s) => $(s)?.classList.add('hidden')); }
 
 function updateDiff() {
   const exp = report ? report.expected : 0;
-  const v = parseFloat($('se-actual').value);
-  $('se-diff').textContent = money(Number.isNaN(v) ? 0 : v - exp);
+  const raw = $('se-actual').value.trim();
+  const v = parseFloat(raw);
+  // no cash counted (optional) -> there is no difference to show
+  $('se-diff').textContent = raw === '' || Number.isNaN(v) ? '-' : money(v - exp);
 }
 
 function openShiftEnd() {
@@ -255,8 +257,10 @@ function openShiftEnd() {
 }
 
 async function runShiftEnd() {
-  const counted = parseFloat($('se-actual').value);
-  if (Number.isNaN(counted) || counted < 0) return UI.alert('Enter the actual cash counted in the drawer.');
+  // Counting the cash is optional: an empty field closes the shift without a cash count.
+  const raw = $('se-actual').value.trim();
+  const counted = raw === '' ? null : parseFloat(raw);
+  if (counted !== null && (Number.isNaN(counted) || counted < 0)) return UI.alert('Enter a valid cash amount, or leave the field empty to close without counting.');
   const sure = await UI.confirm('Are you sure want to complete shift end ?', { title: 'Shift end', okLabel: 'Complete' });
   if (!sure) return;
   const btn = $('btn-se-run');
@@ -269,7 +273,10 @@ async function runShiftEnd() {
     if ($('se-print').checked) printReport(snapshot);
     closeSubs();
     const diff = Number(closed.cash_variance) || 0;
-    showNotice({ title: 'Shift closed', message: `Total sales: ${money(closed.totals?.total_sales)} ${Currency.code}\nExpected cash: ${money(closed.expected_cash)}\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${Currency.code}` });
+    const cashLines = closed.actual_cash == null
+      ? '\nCash count: skipped'
+      : `\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${Currency.code}`;
+    showNotice({ title: 'Shift closed', message: `Total sales: ${money(closed.totals?.total_sales)} ${Currency.code}\nExpected cash: ${money(closed.expected_cash)}${cashLines}` });
     await refresh();
   } catch (err) {
     UI.alert(err.message || String(err));

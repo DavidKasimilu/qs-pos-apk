@@ -32,6 +32,8 @@
   var Share = plugin('Share');
   var Filesystem = plugin('Filesystem');
   var Browser = plugin('Browser');
+  // direct receipt printing (Bluetooth / network / RawBT): web/js/printing.js uses this
+  window.QS_PRINTER = plugin('QSPrinter');
 
   function blobToBase64(blob) {
     return new Promise(function (resolve, reject) {

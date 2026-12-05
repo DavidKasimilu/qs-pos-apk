@@ -230,7 +230,7 @@ function showPaid(change) {
   // Settings > Software customization > "Show receipt summary page" is off: go straight to the next sale
   if (Prefs.get().receiptSummary === 'off') {
     Device.success();
-    if (Prefs.get().autoPrint === 'yes') printReceipt(o, o.items, o.payments);
+    if (Prefs.get().autoPrint === 'yes') printReceipt(o, o.items, o.payments, { auto: true });
     UI.toast(`Sale complete. Change ${fmt(change)}`);
     sale = null;
     onNewSale?.();
@@ -242,7 +242,7 @@ function showPaid(change) {
   $('paid-offline').classList.toggle('hidden', !!sale.synced);
   show('screen-paid');
   Device.success();
-  if (Prefs.get().autoPrint === 'yes') printReceipt(o, o.items, o.payments);
+  if (Prefs.get().autoPrint === 'yes') printReceipt(o, o.items, o.payments, { auto: true });
 }
 
 async function sendEmail() {

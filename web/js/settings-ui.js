@@ -4,6 +4,7 @@ import { Terminal } from './terminal.js';
 import { CONFIG } from './config.js';
 import { UI } from './ui.js';
 import { printTestReceipt } from './receipt.js';
+import { PRINTER_MODELS, DEFAULT_MODEL, modelInfo, CONNECTIONS, isNative, listBluetooth, openBluetoothSettings, normalise, connectionSummary } from './printing.js';
 import { Auth, supabase } from './auth.js';
 
 // ---------------------------------------------------------------------------
@@ -13,7 +14,6 @@ import { Auth, supabase } from './auth.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const PRINTER_MODELS = ['N/A', 'OTHER MODEL', 'Star Printer', 'EPSON', 'SUNMI', 'Xprinter', 'BLUE BAMBOO POCKETPOS P25MINI', 'BIXOLON - SPR-350IIOBE', 'SCANGLE - SGT-B58V', 'ZEBRA ZQ110'];
 const TERMINAL_TYPES = ['PHONE/TAB', 'POS - Model 12B', 'POS - Model 13AS', 'POS - Model 10C', 'POS - Model 10D', 'Desktop/Laptop', 'JEPOWER - T508AC', 'Z91', 'OTHER'];
 
 const LABELS = {
@@ -236,13 +236,14 @@ function syncPrinterPrefs() {
 
 function renderPrinters() {
   setBar({ title: 'Printers', back: true });
-  const list = printers();
+  const list = printers().map(normalise);
   ui.body.innerHTML = list.length
     ? `<div class="m-list">${list.map((p) => `
         <div class="m-list-row printer" data-edit="${esc(p.id)}">
-          <div><strong>${esc(p.name)}</strong><span class="m-list-sub block">${esc(p.model)} &middot; ${esc(p.paperWidth)}mm</span></div>
+          <div><strong>${esc(p.name)}</strong><span class="m-list-sub block">${esc(p.model)} &middot; ${esc(connectionSummary(p))} &middot; ${esc(p.paperWidth)}mm</span></div>
           <button type="button" class="m-icon-btn" data-del="${esc(p.id)}" aria-label="Delete printer"><i data-lucide="trash-2"></i></button>
-        </div>`).join('')}</div>`
+        </div>`).join('')}</div>
+       <p class="m-note" style="padding:12px 16px;">Tap a printer to edit it or send a test print. Receipts go to every printer that has "Print receipts and bills" turned on.</p>`
     : `<div class="m-empty">
          <div class="m-empty-icon"><i data-lucide="printer"></i></div>
          <p>You do not have printers yet.<br>To add printer press the (+) button.</p>
@@ -264,48 +265,208 @@ function renderPrinters() {
   });
 }
 
+// Bluetooth picker: lists the printers already paired with this phone.
+function pickBluetoothPrinter(current) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'qs-dialog-backdrop';
+    wrap.innerHTML = `
+      <div class="qs-dialog m-pick" role="dialog" aria-modal="true">
+        <h3 class="qs-dialog-title">Bluetooth printer</h3>
+        <div class="m-pick-list" id="bt-list"><p class="m-note" style="padding:8px;">Looking for paired devices...</p></div>
+        <p class="m-note" style="padding:4px 8px 10px;">Only printers already paired with this phone are listed. Tap PAIR NEW, pair the printer in Bluetooth settings (PIN is usually 0000 or 1234), then come back.</p>
+        <div class="qs-dialog-actions" style="flex-wrap:wrap;">
+          <button type="button" class="qs-dialog-btn" data-cancel>Cancel</button>
+          <button type="button" class="qs-dialog-btn" data-pair>Pair new</button>
+          <button type="button" class="qs-dialog-btn primary" data-refresh>Refresh</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const box = wrap.querySelector('#bt-list');
+    const onVisible = () => { if (document.visibilityState === 'visible') load(); };
+    const close = (v) => { document.removeEventListener('visibilitychange', onVisible); wrap.remove(); resolve(v); };
+
+    async function load() {
+      box.innerHTML = '<p class="m-note" style="padding:8px;">Looking for paired devices...</p>';
+      try {
+        const devices = await listBluetooth();
+        devices.sort((a, b) => Number(!!b.printer) - Number(!!a.printer) || String(a.name).localeCompare(String(b.name)));
+        box.innerHTML = devices.length
+          ? devices.map((d, i) => `<button type="button" class="m-pick-opt ${d.address === current ? 'sel' : ''}" data-i="${i}"><span class="m-radio"></span><span>${esc(d.name || 'Unnamed device')}<small style="display:block;color:#64748b;font-size:.78rem;">${esc(d.address)}${d.printer ? ' &middot; printer' : ''}</small></span></button>`).join('')
+          : '<p class="m-note" style="padding:8px;">No paired devices found. Tap PAIR NEW first.</p>';
+        box.querySelectorAll('[data-i]').forEach((b) => { b.onclick = () => close({ name: devices[Number(b.dataset.i)].name || devices[Number(b.dataset.i)].address, address: devices[Number(b.dataset.i)].address }); });
+      } catch (err) {
+        box.innerHTML = `<p class="m-note" style="padding:8px;color:#b91c1c;">${esc(err.message || err)}</p>`;
+      }
+    }
+    wrap.querySelector('[data-cancel]').onclick = () => close(null);
+    wrap.querySelector('[data-pair]').onclick = () => openBluetoothSettings();
+    wrap.querySelector('[data-refresh]').onclick = load;
+    document.addEventListener('visibilitychange', onVisible);
+    load();
+  });
+}
+
 function renderPrinterForm() {
   const isEdit = !!editingPrinter;
   setBar({ title: isEdit ? 'Edit printer' : 'Add printer', back: true, action: 'SAVE' });
-  const p = editingPrinter || { name: '', model: 'N/A', paperWidth: '58', printReceipts: true, styledHeader: false, autoPrint: true };
-  const state = { model: p.model, paperWidth: String(p.paperWidth) };
+  const base = editingPrinter ? normalise(editingPrinter) : normalise({
+    name: '', model: DEFAULT_MODEL, paperWidth: '58', printReceipts: true, styledHeader: false, autoPrint: true,
+    connection: isNative() ? 'bluetooth' : 'system',
+  });
+  const st = {
+    name: base.name, model: base.model, paperWidth: base.paperWidth, connection: base.connection,
+    address: base.address || '', btName: base.btName || '', host: base.host || '', port: String(base.port),
+    charsPerLine: String(base.charsPerLine), printMode: base.printMode,
+    printReceipts: base.printReceipts !== false, styledHeader: !!base.styledHeader, autoPrint: !!base.autoPrint,
+    cutPaper: base.cutPaper, openDrawer: base.openDrawer,
+  };
+  const CHARS = { auto: 'Auto (by paper width)', 32: '32 characters', 42: '42 characters', 48: '48 characters' };
+  const MODES = { text: 'Text (fast, recommended)', image: 'Image (any language, slower)' };
 
-  ui.body.innerHTML = `
+  // keep what was typed / switched before the form is drawn again
+  const capture = () => {
+    if (!$('#pr-name')) return;
+    st.name = $('#pr-name').value;
+    if ($('#pr-host')) st.host = $('#pr-host').value.trim();
+    if ($('#pr-port')) st.port = $('#pr-port').value.trim();
+    st.printReceipts = $('#pr-receipts').checked; st.styledHeader = $('#pr-styled').checked; st.autoPrint = $('#pr-auto').checked;
+    if ($('#pr-cut')) { st.cutPaper = $('#pr-cut').checked; st.openDrawer = $('#pr-drawer').checked; }
+  };
+  const connOptions = () => (isNative()
+    ? Object.keys(CONNECTIONS).map((k) => ({ value: k, label: CONNECTIONS[k] }))
+    : [{ value: 'system', label: CONNECTIONS.system }]);
+
+  const draw = () => {
+    const direct = st.connection !== 'system';
+    const hint = modelInfo(st.model).hint;
+    ui.body.innerHTML = `
     <div class="m-card">
-      <div class="m-field"><input type="text" id="pr-name" placeholder="Name" maxlength="40" value="${esc(p.name)}" /></div>
+      <div class="m-field"><input type="text" id="pr-name" placeholder="Name" maxlength="40" value="${esc(st.name)}" /></div>
+      <div class="m-select-field">
+        <label>Connection</label>
+        <button type="button" class="m-select-btn" id="pr-conn">${esc(CONNECTIONS[st.connection])}<i data-lucide="triangle"></i></button>
+      </div>
+      ${st.connection === 'bluetooth' ? `
+      <div class="m-select-field">
+        <label>Bluetooth printer</label>
+        <button type="button" class="m-select-btn" id="pr-bt">${st.address ? `${esc(st.btName || st.address)}` : 'Tap to choose'}<i data-lucide="triangle"></i></button>
+      </div>` : ''}
+      ${st.connection === 'network' ? `
+      <div class="m-field"><input type="text" id="pr-host" inputmode="decimal" placeholder="Printer IP address (e.g. 192.168.1.50)" value="${esc(st.host)}" /></div>
+      <div class="m-field"><input type="text" id="pr-port" inputmode="numeric" placeholder="Port (9100)" value="${esc(st.port)}" /></div>` : ''}
       <div class="m-select-field">
         <label>Printer model</label>
-        <button type="button" class="m-select-btn" id="pr-model">${esc(state.model)}<i data-lucide="triangle"></i></button>
+        <button type="button" class="m-select-btn" id="pr-model">${esc(st.model)}<i data-lucide="triangle"></i></button>
+        ${hint ? `<p class="m-note" style="padding:6px 0 0;">${esc(hint)}</p>` : ''}
       </div>
       <div class="m-select-field">
         <label>Paper width</label>
-        <button type="button" class="m-select-btn" id="pr-width">${esc(state.paperWidth)}mm<i data-lucide="triangle"></i></button>
+        <button type="button" class="m-select-btn" id="pr-width">${esc(st.paperWidth)}mm<i data-lucide="triangle"></i></button>
       </div>
-      <div class="m-toggle-row"><div class="m-toggle-main"><span>Print receipts and bills</span>${infoBtn('Use this printer for customer receipts and bills.')}</div>${sw('pr-receipts', p.printReceipts)}</div>
-      <div class="m-toggle-row"><div class="m-toggle-main"><span>Styled header</span>${infoBtn('Prints the shop name in large, bold letters at the top of the receipt.')}</div>${sw('pr-styled', p.styledHeader)}</div>
-      <div class="m-toggle-row divided"><div class="m-toggle-main"><span>Automatically print receipt</span>${infoBtn('Prints the receipt as soon as a sale is paid.')}</div>${sw('pr-auto', p.autoPrint)}</div>
+      ${direct ? `
+      <div class="m-select-field">
+        <label>Characters per line</label>
+        <button type="button" class="m-select-btn" id="pr-chars">${esc(CHARS[st.charsPerLine] || CHARS.auto)}<i data-lucide="triangle"></i></button>
+      </div>
+      <div class="m-select-field">
+        <label>Print mode</label>
+        <button type="button" class="m-select-btn" id="pr-mode">${esc(MODES[st.printMode])}<i data-lucide="triangle"></i></button>
+      </div>` : ''}
+      <div class="m-toggle-row"><div class="m-toggle-main"><span>Print receipts and bills</span>${infoBtn('Use this printer for customer receipts and bills.')}</div>${sw('pr-receipts', st.printReceipts)}</div>
+      <div class="m-toggle-row"><div class="m-toggle-main"><span>Styled header</span>${infoBtn('Prints the shop name in large, bold letters at the top of the receipt.')}</div>${sw('pr-styled', st.styledHeader)}</div>
+      <div class="m-toggle-row ${direct ? '' : 'divided'}"><div class="m-toggle-main"><span>Automatically print receipt</span>${infoBtn('Prints the receipt as soon as a sale is paid.')}</div>${sw('pr-auto', st.autoPrint)}</div>
+      ${direct ? `
+      <div class="m-toggle-row"><div class="m-toggle-main"><span>Cut paper</span>${infoBtn('Cuts the paper after each print. Turn it off if your printer has no cutter.')}</div>${sw('pr-cut', st.cutPaper)}</div>
+      <div class="m-toggle-row divided"><div class="m-toggle-main"><span>Open cash drawer</span>${infoBtn('Sends the open-drawer pulse after printing, for a cash drawer plugged into the printer.')}</div>${sw('pr-drawer', st.openDrawer)}</div>` : ''}
       <button type="button" class="m-test-print" id="pr-test">Test print</button>
-      <p class="m-note" style="padding:12px 16px 4px;">Printing goes through the Android print service (for example RawBT or your printer maker's plugin). Install it, pair the printer, then pick it in the print dialog.</p>
+      <p class="m-note" style="padding:12px 16px 4px;">${noteFor(st.connection)}</p>
     </div>`;
+    icons(); bindInfo(ui.body);
 
-  $('#pr-model').onclick = async () => {
-    const v = await pickOption('Printer model', PRINTER_MODELS.map((x) => ({ value: x, label: x })), state.model);
-    if (v) { state.model = v; $('#pr-model').firstChild.textContent = v; }
+    $('#pr-conn').onclick = async () => {
+      capture();
+      const v = await pickOption('Connection', connOptions(), st.connection);
+      if (v) { st.connection = v; draw(); }
+    };
+    if ($('#pr-bt')) $('#pr-bt').onclick = async () => {
+      capture();
+      const r = await pickBluetoothPrinter(st.address);
+      if (r) { st.address = r.address; st.btName = r.name; if (!st.name.trim()) st.name = r.name; draw(); }
+    };
+    $('#pr-model').onclick = async () => {
+      capture();
+      const v = await pickOption('Printer model', PRINTER_MODELS.map((x) => ({ value: x.label, label: x.label })), st.model);
+      if (!v) return;
+      st.model = v;
+      const info = modelInfo(v);
+      if (info.builtin && isNative()) { st.connection = 'bluetooth'; st.address = info.builtin; st.btName = 'Built-in printer'; st.paperWidth = '58'; if (!st.name.trim()) st.name = 'Built-in printer'; }
+      if (info.escpos === false && st.connection !== 'system') { st.connection = 'system'; UI.alert(info.hint); }
+      draw();
+    };
+    $('#pr-width').onclick = async () => {
+      capture();
+      const v = await pickOption('Paper width', [{ value: '58', label: '58mm handheld roll' }, { value: '80', label: '80mm countertop roll' }], st.paperWidth);
+      if (v) { if (v !== st.paperWidth) st.cutPaper = v === '80'; st.paperWidth = v; draw(); }
+    };
+    if ($('#pr-chars')) $('#pr-chars').onclick = async () => {
+      capture();
+      const v = await pickOption('Characters per line', Object.keys(CHARS).map((k) => ({ value: k, label: CHARS[k] })), st.charsPerLine);
+      if (v) { st.charsPerLine = v; draw(); }
+    };
+    if ($('#pr-mode')) $('#pr-mode').onclick = async () => {
+      capture();
+      const v = await pickOption('Print mode', Object.keys(MODES).map((k) => ({ value: k, label: MODES[k] })), st.printMode);
+      if (v) { st.printMode = v; draw(); }
+    };
+    $('#pr-test').onclick = async () => {
+      capture();
+      const rec = toRecord();
+      const bad = validate(rec);
+      if (bad) return UI.alert(bad);
+      const btn = $('#pr-test');
+      btn.disabled = true; const label = btn.textContent; btn.textContent = 'Printing...';
+      try {
+        await printTestReceipt(rec);
+        if (rec.connection !== 'system') UI.toast('Test sent to the printer');
+      } catch (err) {
+        UI.alert(`Could not print.\n${err.message || err}`, { title: 'Test print failed' });
+      } finally { btn.disabled = false; btn.textContent = label; }
+    };
   };
-  $('#pr-width').onclick = async () => {
-    const v = await pickOption('Paper width', [{ value: '58', label: '58mm handheld roll' }, { value: '80', label: '80mm countertop roll' }], state.paperWidth);
-    if (v) { state.paperWidth = v; $('#pr-width').firstChild.textContent = `${v}mm`; }
+
+  const noteFor = (c) => ({
+    bluetooth: 'Pair the printer once in Android Bluetooth settings, then choose it above. Receipts then print directly, with no print dialog.',
+    network: 'The printer and this phone must be on the same WiFi network. Most receipt printers listen on port 9100 (print its self-test page to see the IP address).',
+    rawbt: 'Install the free RawBT app, connect your printer inside RawBT, then receipts are handed to it automatically.',
+    system: 'Printing goes through the Android print service (for example your printer maker\'s plugin). You pick the printer in the print dialog each time. For one-tap printing choose Bluetooth or Network.',
+  }[c] || '');
+
+  const toRecord = () => ({
+    id: (editingPrinter && editingPrinter.id) || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+    name: st.name.trim(), model: st.model, paperWidth: st.paperWidth, connection: st.connection,
+    address: st.address, btName: st.btName, host: st.host, port: parseInt(st.port, 10) || 9100,
+    charsPerLine: st.charsPerLine, printMode: st.printMode,
+    printReceipts: st.printReceipts, styledHeader: st.styledHeader, autoPrint: st.autoPrint,
+    cutPaper: st.cutPaper, openDrawer: st.openDrawer,
+  });
+  const validate = (r) => {
+    if (r.connection === 'bluetooth' && !r.address) return 'Choose the Bluetooth printer first.';
+    if (r.connection === 'network') {
+      if (!/^[A-Za-z0-9.\-]{3,}$/.test(r.host)) return 'Enter the printer IP address, for example 192.168.1.50.';
+      if (r.port < 1 || r.port > 65535) return 'Enter a valid port (usually 9100).';
+    }
+    return '';
   };
-  $('#pr-test').onclick = () => { Prefs.set({ paperWidth: state.paperWidth }); printTestReceipt(); };
+
+  draw();
 
   ui.action.onclick = () => {
-    const name = $('#pr-name').value.trim();
-    if (!name) { UI.alert('Enter a name for the printer.'); return; }
-    const rec = {
-      id: p.id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
-      name, model: state.model, paperWidth: state.paperWidth,
-      printReceipts: $('#pr-receipts').checked, styledHeader: $('#pr-styled').checked, autoPrint: $('#pr-auto').checked,
-    };
+    capture();
+    const rec = toRecord();
+    if (!rec.name) { UI.alert('Enter a name for the printer.'); return; }
+    const bad = validate(rec);
+    if (bad) { UI.alert(bad); return; }
     const list = printers();
     const i = list.findIndex((x) => x.id === rec.id);
     if (i > -1) list[i] = rec; else list.push(rec);

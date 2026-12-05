@@ -58,7 +58,17 @@ edit(path.join(app, 'src', 'main', 'AndroidManifest.xml'), (s) => {
     .map((p) => `    <uses-permission android:name="android.permission.${p}" />`).join('\n');
   const feat = s.includes('android.hardware.camera"') ? '' :
     '\n    <uses-feature android:name="android.hardware.camera" android:required="false" />';
-  return s.replace('</manifest>', `${perms}${feat}\n</manifest>`);
+  // Bluetooth printing: classic permissions only up to Android 11, "Nearby devices" (BLUETOOTH_CONNECT) from Android 12
+  const bt = [
+    ['android.permission.BLUETOOTH', ' android:maxSdkVersion="30"'],
+    ['android.permission.BLUETOOTH_ADMIN', ' android:maxSdkVersion="30"'],
+    ['android.permission.BLUETOOTH_CONNECT', ''],
+    ['android.permission.INTERNET', ''],
+  ].filter(([n]) => !s.includes(`"${n}"`))
+    .map(([n, extra]) => `    <uses-permission android:name="${n}"${extra} />`).join('\n');
+  const btFeat = s.includes('android.hardware.bluetooth"') ? '' :
+    '\n    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />';
+  return s.replace('</manifest>', `${perms}${bt ? '\n' + bt : ''}${feat}${btFeat}\n</manifest>`);
 });
 
 // ---- icons: replace adaptive icon with our PNG launcher icons ----
@@ -81,6 +91,10 @@ const whiteSplash = path.join(root, 'native', 'res', 'splash', 'splash.png');
 // ---- MainActivity: tells the page how much of it sits under the status / navigation bar ----
 const javaDir = path.join(app, 'src', 'main', 'java', ...cfg.appId.split('.'));
 if (!fs.existsSync(path.join(javaDir, 'MainActivity.java'))) die(`MainActivity.java not found in ${javaDir}`);
+// native printing plugin (Bluetooth / network / RawBT): see native/java/QSPrinterPlugin.java and web/js/printing.js
+fs.writeFileSync(path.join(javaDir, 'QSPrinterPlugin.java'),
+  fs.readFileSync(path.join(root, 'native', 'java', 'QSPrinterPlugin.java'), 'utf8').replace('__APP_ID__', cfg.appId));
+if (!fs.existsSync(path.join(javaDir, 'MainActivity.java'))) die(`MainActivity.java not found in ${javaDir}`);
 fs.writeFileSync(path.join(javaDir, 'MainActivity.java'), `package ${cfg.appId};
 
 import android.content.pm.ActivityInfo;
@@ -97,6 +111,7 @@ public class MainActivity extends BridgeActivity {
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
+    registerPlugin(QSPrinterPlugin.class);   // must come before super.onCreate
     super.onCreate(savedInstanceState);
     // tablets (smallest side 600dp or more) open in landscape; phones keep the portrait start. The app's Orientation setting takes over from the web page.
     if (getResources().getConfiguration().smallestScreenWidthDp >= 600) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);

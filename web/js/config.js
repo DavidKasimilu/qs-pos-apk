@@ -10,7 +10,7 @@ export const CONFIG = {
 
   // Hardware profile & terminal identity metadata
   DEVICE_NAME: 'Android Mobile POS',
-  APP_VERSION: '1.114.9',
+  APP_VERSION: '1.115.0',
   PLATFORM: 'mobile_pwa',
   HEARTBEAT_INTERVAL_MS: 45000,
 
