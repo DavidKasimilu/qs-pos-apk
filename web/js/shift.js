@@ -175,8 +175,8 @@ export const Shift = {
         p_shift_id: s.id, p_actual_cash: countedCash, p_notes: notes || null,
       });
       if (error) {
-        if (countedCash === null && /null value|not-null|actual_cash|required|numeric/i.test(String(error.message))) {
-          throw new Error('The server still requires a cash count. Run supabase/03_optional_closing_cash.sql in the Supabase SQL editor once, then try again.');
+        if (countedCash === null && /null|not-null|actual|cash|required|numeric|invalid|negative|0 or more|greater|enter/i.test(String(error.message))) {
+          throw new Error('The server still requires a cash count (server said: "' + error.message + '"). close_shift in Supabase must be updated to accept an empty count.');
         }
         throw new Error(error.message);
       }
