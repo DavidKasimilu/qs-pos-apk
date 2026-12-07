@@ -1941,10 +1941,19 @@ async function commitSaleTransaction(payments) {
 
 // The server refused a sale that was already saved on this device (e.g. the shift was closed on another device).
 // The sale is NOT lost - it stays in "waiting to sync" - but the cashier must know about it.
+const infoLines = (i) => i ? `\n\nDetails (for support):\nstore: ${i.shop || '-'}\ncashier: ${i.cashier || '-'}\nsigned-in session: ${i.session_user || 'NONE'}\nlogged-in user: ${i.app_user || '-'}\nshift: ${i.shift || '-'}` : '';
 window.addEventListener('qs:sale-rejected', (e) => {
   const d = e.detail || {};
   Device.warn();
-  UI.alert(`Sale ${d.receipt_no || ''} is saved on this device but the server did not accept it:\n\n${d.message || 'Unknown reason'}\n\nAsk a manager to check it.`, { title: 'Sale not synced' });
+  UI.alert(`Sale ${d.receipt_no || ''} is saved on this device but the server did not accept it:\n\n${d.message || 'Unknown reason'}\n\nAsk a manager to check it.${infoLines(d.info)}`, { title: 'Sale not synced' });
+});
+const shownProblems = new Map();
+window.addEventListener('qs:sync-problem', (e) => {
+  const d = e.detail || {};
+  // each distinct problem is shown once per 10 minutes (the sync retries every 30 s and must not nag)
+  if (Date.now() - (shownProblems.get(d.key) || 0) < 600000) return;
+  shownProblems.set(d.key, Date.now());
+  UI.alert(`${d.message}${infoLines(d.info)}`, { title: d.title || 'Not synced' });
 });
 
 // Collision-proof document number part: YYMMDD-HHMMSS + 2 random chars (e.g. 261203-1430557K)

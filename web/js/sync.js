@@ -1,6 +1,6 @@
 import { Net } from './net.js';
 import { IDB } from './idb.js';
-import { supabase } from './auth.js';
+import { supabase, Auth } from './auth.js';
 import { CONFIG } from './config.js';
 import { upsertCustomerRow } from './customer-db.js';
 
@@ -60,6 +60,20 @@ export const SyncEngine = {
 
   // Item remarks (e.g. "Extra hot"). They travel inside the sale; this call makes sure they are stored on the order
   // lines even when the server's sale function ignores unknown fields. Failures are harmless (the sale is already saved).
+  // The ids a refusal depends on (store, cashier, signed-in session, shift) - shown in the message so a permission
+  // problem can be traced without guessing. Ids only, nothing private.
+  async _diagnostics(order) {
+    let sessionUser = null;
+    try { const { data } = await supabase.auth.getSession(); sessionUser = data?.session?.user?.id || null; } catch (e) { /* ignore */ }
+    return {
+      shop: order?.shop_id || null,
+      cashier: order?.cashier_id || null,
+      app_user: Auth?.currentUser?.id || null,
+      session_user: sessionUser,
+      shift: order?.shift_id || null,
+    };
+  },
+
   async syncItemRemarks(items) {
     const rows = (items || []).filter((i) => i && i.id && i.remark).map((i) => ({ id: i.id, remark: i.remark }));
     if (!rows.length || this.remarkFnMissing || !supabase) return;
@@ -283,6 +297,16 @@ export const SyncEngine = {
           if (item.type === 'OPEN_SHIFT' || item.type === 'CLOSE_SHIFT') didWork = true;
         } catch (err) {
           console.warn(`[Sync] Outbox item ${item.id} (${item.type}) error:`, err);
+          // a refusal from the server (not a connection problem) is shown once, with details, instead of failing silently
+          if (/^(P0001|42501|22|23)/.test(String(err?.code || ''))) {
+            const info = await this._diagnostics({ shop_id: item.payload?.shop_id, shift_id: item.payload?.localId || item.payload?.shift_id });
+            window.dispatchEvent(new CustomEvent('qs:sync-problem', { detail: {
+              key: `${item.type}:${err.message}`,
+              title: item.type === 'OPEN_SHIFT' ? 'Shift not synced' : 'Not synced',
+              message: `The server did not accept the ${item.type === 'OPEN_SHIFT' ? 'shift you opened offline' : item.type === 'CLOSE_SHIFT' ? 'shift close' : 'action'}:\n\n${err.message}`,
+              info,
+            } }));
+          }
           break; // Stop outbox processing to maintain transaction order
         }
       }
@@ -290,6 +314,13 @@ export const SyncEngine = {
       // 2. Process Pending Offline Orders
       const pending = await IDB.getPendingOrders();
       for (const order of pending) {
+        // A sale made in a shift that is still only on this device cannot be accepted yet (the server does not know that
+        // shift). It waits - without any error - until the shift has synced and its sales are re-pointed to the real id.
+        if (typeof order.shift_id === 'string' && order.shift_id.startsWith('local-')) {
+          const mapped = this._shiftIdMap.get(order.shift_id);
+          if (!mapped) continue;
+          order.shift_id = mapped;
+        }
         const orderPayload = {
           id: order.id,
           shop_id: order.shop_id,
@@ -351,7 +382,8 @@ export const SyncEngine = {
             rpcRejected = true;
             if (!this._rejectedNotified.has(order.id)) {
               this._rejectedNotified.add(order.id);
-              window.dispatchEvent(new CustomEvent('qs:sale-rejected', { detail: { id: order.id, receipt_no: order.receipt_no, message: rpcErr.message } }));
+              const info = await this._diagnostics(order);
+              window.dispatchEvent(new CustomEvent('qs:sale-rejected', { detail: { id: order.id, receipt_no: order.receipt_no, message: rpcErr.message, info } }));
             }
           } else {
             console.warn('[Sync] RPC unavailable, falling back to direct table inserts:', rpcErr.message);

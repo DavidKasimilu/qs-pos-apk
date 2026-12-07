@@ -1,3 +1,9 @@
+# Sync fixes + clearer server refusals (v1.117.1)
+- A sale made in a shift that is still only on the device now waits quietly until that shift has synced (it used to be sent too early and refused).
+- When the server refuses an offline shift or a sale, the message now shows the store, cashier, signed-in session and shift ids so the cause can be traced. Each distinct problem is shown once per 10 minutes instead of repeating.
+
+---
+
 # Instant sales and shifts + refund maths fix (v1.117.0)
 
 ## Why it was still slow
