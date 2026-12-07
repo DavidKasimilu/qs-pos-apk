@@ -26,13 +26,17 @@ let bound = false;
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+let busyTimer = null;
 function setBusy(on) {
   busy = on;
+  clearTimeout(busyTimer);
+  // the button locks at once (no double charge); the spinner appears only if saving takes more than a blink
   ['btn-pay-charge'].forEach((id) => {
     const b = $(id);
     if (!b) return;
     b.disabled = on;
-    b.textContent = on ? 'PROCESSING...' : 'CHARGE';
+    if (!on) b.textContent = 'CHARGE';
+    else busyTimer = setTimeout(() => { if (busy) b.innerHTML = '<span class="qs-spin light"></span> PROCESSING'; }, 250);
   });
   document.querySelectorAll('#split-rows [data-act="charge"]').forEach((b) => { if (!b.dataset.paid) b.disabled = on; });
 }

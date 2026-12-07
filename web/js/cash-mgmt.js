@@ -7,6 +7,7 @@ import { Currency } from './currency.js';
 import { printHtmlDoc } from './receipt.js';
 import { Prefs } from './prefs.js';
 import { IDB } from './idb.js';
+import { Net } from './net.js';
 import {
   isLocalId, withTimeout, fillNames, getShiftNumber, setShiftNumber, pendingForShift,
   baseRep, zeroRep, addOrders, finalizeRep,
@@ -41,7 +42,7 @@ async function shiftNumber(s, network) {
   if (!network) return '-';
   try {
     const { count, error } = await withTimeout(supabase.from('shifts').select('id', { count: 'exact', head: true })
-      .eq('shop_id', Auth.currentShop.id).lte('opened_at', s.opened_at), 6000, 'shift number');
+      .eq('shop_id', Auth.currentShop.id).lte('opened_at', s.opened_at), 3000, 'shift number');
     if (!error && count != null) { setShiftNumber(s.id, count); return count; }
   } catch (e) { /* fall through */ }
   return '-';
@@ -51,18 +52,18 @@ async function shiftNumber(s, network) {
 async function loadOrders(s) {
   const emb = await withTimeout(supabase.from('orders')
     .select('id,total,discount_amount,order_status,payments(order_id,payment_method,amount)')
-    .eq('shift_id', s.id), 9000, 'orders');
+    .eq('shift_id', s.id), 6000, 'orders');
   if (!emb.error && Array.isArray(emb.data)) return emb.data.map((o) => ({ ...o, payments: o.payments || [] }));
 
   // fallback when the database cannot embed payments: the old two-step way, but the payment batches run together
   const { data: orders, error } = await withTimeout(supabase.from('orders')
-    .select('id,total,discount_amount,order_status').eq('shift_id', s.id), 9000, 'orders');
+    .select('id,total,discount_amount,order_status').eq('shift_id', s.id), 6000, 'orders');
   if (error) throw error;
   const ids = (orders || []).map((o) => o.id);
   const batches = [];
   for (let i = 0; i < ids.length; i += 100) batches.push(ids.slice(i, i + 100));
   const results = await Promise.all(batches.map((b) => withTimeout(supabase.from('payments')
-    .select('order_id,payment_method,amount').in('order_id', b), 9000, 'payments')));
+    .select('order_id,payment_method,amount').in('order_id', b), 6000, 'payments')));
   const byOrder = new Map();
   results.forEach((r) => {
     if (r.error) throw r.error;
@@ -73,7 +74,7 @@ async function loadOrders(s) {
 
 async function loadEntriesFor(s) {
   const { data, error } = await withTimeout(supabase.from('cash_transactions').select('*')
-    .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: false }), 9000, 'cash entries');
+    .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: false }), 6000, 'cash entries');
   if (error) throw error;
   return data || [];
 }
@@ -85,7 +86,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 //  network:true  -> fresh figures from the server (requests run together), saved on the device for next time
 async function compute(s0, { network = true } = {}) {
   if (!s0) return null;
-  const online = network && navigator.onLine && !!supabase && !isLocalId(s0.id);   // a temporary id is unknown to the server
+  const online = network && Net.up() && !!supabase && !isLocalId(s0.id);   // a temporary id is unknown to the server
   const [[s], number, pending, snap] = await Promise.all([
     fillNames([s0], { network: online }),
     shiftNumber(s0, online),
@@ -107,7 +108,7 @@ async function compute(s0, { network = true } = {}) {
       addOrders(rep, orders);
       entries = ents;
       // only what the server knows is saved; sales waiting on the device are added on top every time
-      IDB.saveShiftReport(s0.id, Auth.currentShop?.id, { ...clone(rep), entries, at: Date.now() }).catch(() => {});
+      IDB.saveShiftReport(s0.id, Auth.currentShop?.id, { ...clone(rep), entries, v: 2, at: Date.now() }).catch(() => {});
     } catch (err) {
       console.warn('[CashMgmt] using the saved figures:', err.message || err);
       failed = true;
@@ -115,7 +116,7 @@ async function compute(s0, { network = true } = {}) {
   }
   const plus = pending.length ? ` plus ${pending.length} sale(s) saved on this device` : '';
   if (!rep) {
-    if (snap?.rep) {
+    if (snap?.rep && snap.rep.v === 2) {     // v2 = refunds subtracted (older saved figures are ignored)
       rep = clone(snap.rep); entries = rep.entries || null;
       note = `${failed ? 'Could not reach the server' : 'Offline'}: showing the last synced figures${plus}.`;
     } else {
@@ -200,12 +201,12 @@ async function refresh(force = false) {
 
   const known = Shift.state.shift;
   if (!Shift.state.loaded) {
-    if (!report) $('cm-body').innerHTML = '<div class="cm-card"><p class="cm-empty">Loading...</p></div>';
+    if (!report) $('cm-body').innerHTML = '<div class="cm-card"><p class="cm-empty"><span class="qs-spin"></span> Loading...</p></div>';
   } else if (known && (!report || report.shift?.id !== known.id)) {
     paint(await compute(known, { network: false }));          // instant
   }
 
-  if (force || !navigator.onLine || !Shift.freshWithin(15000)) await Shift.refresh();
+  if (force || !Net.up() || !Shift.freshWithin(15000)) await Shift.refresh();
   if (seq !== refreshSeq) return;
   const s = Shift.state.shift;
   if (!s) { paint(null); return; }
@@ -218,7 +219,7 @@ function paintEntries(rep) {
   if (!rep) { list.innerHTML = ''; return; }
   const data = rep.entries;
   if (!data) {
-    list.innerHTML = `<p class="cm-empty">${navigator.onLine ? 'Loading cash entries...' : 'Cash entries are not saved on this device yet. Connect to the internet to see them.'}</p>`;
+    list.innerHTML = `<p class="cm-empty">${Net.up() ? 'Loading cash entries...' : 'Cash entries are not saved on this device yet. Connect to the internet to see them.'}</p>`;
     return;
   }
   list.innerHTML = data.length ? data.map((c) => `
@@ -241,7 +242,7 @@ async function buildDrawerReportRows() {
   const rows = [{ time: s.opened_at, reason: 'Open Balance', amount: start, balance: start }];
   // online: fresh list; offline (or slow): the entries saved on this device with the last figures
   let data = null;
-  if (navigator.onLine && supabase && !isLocalId(s.id)) {
+  if (Net.up() && supabase && !isLocalId(s.id)) {
     try { data = (await loadEntriesFor(s)).slice().reverse(); } catch (e) { data = null; }
   }
   if (!data && report?.entries) data = report.entries.slice().reverse();
@@ -352,15 +353,15 @@ async function saveAction(type) {
   const noteEl = $('inp-cash-action-note');
   const amount = parseFloat(amountEl.value);
   if (!Shift.state.shift) return UI.alert('Start a shift before recording cash movements.');
-  if (!navigator.onLine || !supabase) return UI.alert('Recording cash in/out needs an internet connection.');
+  if (!Net.up() || !supabase) return UI.alert('Recording cash in/out needs an internet connection.');
   if (Number.isNaN(amount) || amount <= 0) return UI.alert('Enter an amount greater than 0.');
   if (type === 'out' && !noteEl.value.trim()) return UI.alert('Add a reason for the cash out.');
   btns.forEach((b) => { b.disabled = true; });
   try {
-    const { error } = await supabase.from('cash_transactions').insert([{
+    const { error } = await UI.busy(() => withTimeout(supabase.from('cash_transactions').insert([{
       id: crypto.randomUUID(), shop_id: Auth.currentShop.id, cashier_id: Auth.currentUser.id,
       action_type: type, amount, note: noteEl.value.trim() || null, created_at: new Date().toISOString(),
-    }]);
+    }]), 8000, 'cash entry'), 'Saving...');
     if (error) throw error;
     amountEl.value = ''; noteEl.value = '';
     await refresh(true);
@@ -407,9 +408,9 @@ async function openHistory() {
   // 1) instant: the copy kept on this device
   const saved = await localHistory(shopId);
   historyRows = saved;
-  box.innerHTML = saved.length ? renderHistoryRows(saved) : '<p class="cm-empty">Loading...</p>';
+  box.innerHTML = saved.length ? renderHistoryRows(saved) : '<p class="cm-empty"><span class="qs-spin"></span> Loading...</p>';
 
-  if (!navigator.onLine || !supabase) {
+  if (!Net.up() || !supabase) {
     box.innerHTML = saved.length
       ? renderHistoryRows(saved) + '<p class="cm-empty">Offline: showing the last 10 shifts saved on this device.</p>'
       : '<p class="cm-empty">No shifts saved on this device yet. Connect to the internet to see shift history.</p>';
@@ -450,11 +451,11 @@ async function openShiftDetail(x) {
   detailRep = null;
   const body = $('sd-body');
   const seq = ++detailSeq;
-  body.innerHTML = '<p class="cm-empty">Loading...</p>';
+  body.innerHTML = '<p class="cm-empty"><span class="qs-spin"></span> Loading...</p>';
   try {
     detailRep = await compute(x, { network: false });          // instant, from the device
     render(detailRep, 'sd-body');
-    if (navigator.onLine) {
+    if (Net.up()) {
       const fresh = await compute(x);
       if (seq !== detailSeq) return;
       detailRep = fresh;

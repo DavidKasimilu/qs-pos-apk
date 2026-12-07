@@ -1,3 +1,4 @@
+import { Net } from './net.js';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm';
 import { CONFIG } from './config.js';
 import { IDB } from './idb.js';
@@ -19,7 +20,12 @@ function timeoutFetch(input, init = {}) {
     else init.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
   }
   return fetch(input, { ...init, signal: ctrl.signal })
-    .catch((err) => { if (ctrl.signal.aborted && !(init.signal && init.signal.aborted)) throw new TypeError('Failed to fetch (timed out)'); throw err; })
+    .then((res) => { Net.markUp(); return res; }, (err) => {
+      const timedOut = ctrl.signal.aborted && !(init.signal && init.signal.aborted);
+      if (timedOut || !(err && err.name === 'AbortError')) Net.markDown();   // remembered: later actions skip the wait
+      if (timedOut) throw new TypeError('Failed to fetch (timed out)');
+      throw err;
+    })
     .finally(() => clearTimeout(timer));
 }
 

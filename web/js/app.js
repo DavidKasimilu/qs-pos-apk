@@ -5,7 +5,8 @@ import { Router } from './router.js';
 import { Auth, supabase } from './auth.js';
 import { Cart } from './cart.js';
 import { Shift, showNotice } from './shift.js';
-import { withTimeout } from './shift-report.js';
+import { withTimeout, nameFor } from './shift-report.js';
+import { Net } from './net.js';
 import { CashMgmt } from './cash-mgmt.js';
 import { Currency } from './currency.js';
 import { Prefs, Device } from './prefs.js';
@@ -872,10 +873,10 @@ async function loadPastReceipts() {
   };
 
   // 1) at once: the receipts saved on this device
-  let rows = show(await localReceiptRows(dayStart, dayEnd), !navigator.onLine);
+  let rows = show(await localReceiptRows(dayStart, dayEnd), !Net.up());
 
   // 2) then the full list from the server (if it cannot be reached the saved ones simply stay)
-  if (navigator.onLine && supabase && Auth.currentShop?.id) {
+  if (Net.up() && supabase && Auth.currentShop?.id) {
     try {
       const fresh = await serverReceiptRows(dayStart, dayEnd);
       if (seq !== receiptsSeq) return;
@@ -965,9 +966,9 @@ async function loadRefunds() {
     return rows;
   };
 
-  let rows = show(await localReceiptRows(dayStart, dayEnd), !navigator.onLine);
+  let rows = show(await localReceiptRows(dayStart, dayEnd), !Net.up());
 
-  if (navigator.onLine && supabase && Auth.currentShop?.id) {
+  if (Net.up() && supabase && Auth.currentShop?.id) {
     try {
       const fresh = await serverReceiptRows(dayStart, dayEnd);
       if (seq !== refundsSeq) return;
@@ -991,12 +992,14 @@ async function employeeName(order) {
   if (!order.cashier_id) return '';
   if (order.cashier_id === Auth.currentUser?.id && Auth.currentProfile?.full_name) return Auth.currentProfile.full_name;
   if (employeeNames.has(order.cashier_id)) return employeeNames.get(order.cashier_id);
-  let name = '';
-  if (navigator.onLine && supabase) {
-    const { data } = await supabase.from('profiles').select('full_name').eq('id', order.cashier_id).maybeSingle();
-    name = data?.full_name || '';
+  // names known on this device first (instant); the server is only asked for a person not known yet
+  let name = nameFor(order.cashier_id) || StaffCache.nameFor(order.cashier_id);
+  if (!name && Net.up() && supabase) {
+    try {
+      const { data } = await withTimeout(supabase.from('profiles').select('full_name').eq('id', order.cashier_id).maybeSingle(), 3000, 'name');
+      name = data?.full_name || '';
+    } catch (e) { name = ''; }
   }
-  if (!name) name = StaffCache.nameFor(order.cashier_id);
   employeeNames.set(order.cashier_id, name);
   return name;
 }
@@ -1011,13 +1014,15 @@ async function openReceiptView(orderId) {
 
   let items = Array.isArray(order.items) ? order.items : null;
   let payments = Array.isArray(order.payments) ? order.payments : null;
-  if ((!items || !payments) && navigator.onLine && supabase) {
-    const [it, pay] = await Promise.all([
-      supabase.from('order_items').select('*').eq('order_id', order.id),
-      supabase.from('payments').select('*').eq('order_id', order.id),
-    ]);
-    if (!it.error) items = it.data;
-    if (!pay.error) payments = pay.data;
+  if ((!items || !payments) && Net.up() && supabase) {
+    try {
+      const [it, pay] = await withTimeout(Promise.all([
+        supabase.from('order_items').select('*').eq('order_id', order.id),
+        supabase.from('payments').select('*').eq('order_id', order.id),
+      ]), 5000, 'receipt details');
+      if (!it.error) items = it.data;
+      if (!pay.error) payments = pay.data;
+    } catch (e) { /* no connection: the receipt opens with what is on the device */ }
   }
   items = items || [];
   payments = payments || [];
@@ -1370,8 +1375,8 @@ async function commitRefundTransaction() {
     total,
     order_status: 'refunded',
     service_type: origOrder.service_type || 'walk_in',
-    synced_from_offline: !navigator.onLine,
-    offline_created_at: !navigator.onLine ? nowIso : null,
+    synced_from_offline: !Net.up(),
+    offline_created_at: !Net.up() ? nowIso : null,
     created_at: nowIso,
   };
   const itemsPayload = items.map((i) => ({
@@ -1385,16 +1390,24 @@ async function commitRefundTransaction() {
   const fullOrder = { ...orderPayload, items: itemsPayload, payments: paymentsPayload };
 
   let pushedOnline = false;
-  if (navigator.onLine && supabase) {
+  // no recent answer from the server -> save on the device at once; otherwise try quickly and fall back
+  if (Net.confirmed() && supabase) {
     try {
-      const { error: orderErr } = await supabase.from('orders').insert([orderPayload]);
-      if (!orderErr) {
-        if (itemsPayload.length) await supabase.from('order_items').insert(itemsPayload);
-        await supabase.from('payments').insert(paymentsPayload);
-        pushedOnline = true;
-      }
+      const { error: orderErr } = await UI.busy(async () => {
+        const res = await withTimeout(supabase.from('orders').insert([orderPayload]), 6000, 'refund');
+        if (!res.error) {
+          // items and payments together (they used to go one after the other)
+          await withTimeout(Promise.all([
+            itemsPayload.length ? supabase.from('order_items').insert(itemsPayload) : null,
+            supabase.from('payments').insert(paymentsPayload),
+          ]), 6000, 'refund');
+        }
+        return res;
+      }, 'Saving refund...');
+      pushedOnline = !orderErr;
     } catch (e) { pushedOnline = false; }
   }
+  // order + receipt copy are written together
   if (!pushedOnline) await IDB.saveOfflineRefund(fullOrder);
   await IDB.saveReceipt(fullOrder);
   return { order: fullOrder, synced: pushedOnline };
@@ -1870,8 +1883,8 @@ async function commitSaleTransaction(payments) {
     total: totals.grandTotal,
     order_status: 'completed',
     service_type: 'walk_in',
-    synced_from_offline: !navigator.onLine,
-    offline_created_at: !navigator.onLine ? nowIso : null,
+    synced_from_offline: !Net.up(),
+    offline_created_at: !Net.up() ? nowIso : null,
     created_at: nowIso,
   };
 
@@ -1912,57 +1925,28 @@ async function commitSaleTransaction(payments) {
     payments: paymentsPayload
   };
 
-  // one disk transaction for the whole sale (it used to be one per line)
-  await IDB.decrementLocalStockBatch(itemsPayload);
+  // SAVE FIRST, ON THE DEVICE, IN ONE TRANSACTION (stock + the sale waiting to sync + its receipt). This is the only
+  // thing the cashier waits for - a few milliseconds, the same online or offline. No network call is in the way.
+  await IDB.saveSaleLocally(fullOrder, itemsPayload);
 
-  let pushedOnline = false;
-  try {
-    let refusedMessage = null;
-
-    if (navigator.onLine && supabase) {
-      // A weak connection must not hold the cashier: after 10 seconds the sale is saved on the device and syncs
-      // later (the server ignores a sale it already has, see SyncEngine). Failing here jumps to the offline save below.
-      const { error: rpcErr } = await withTimeout(SyncEngine.processSale(orderPayload, itemsPayload, paymentsPayload), 10000, 'sale');
-
-      if (!rpcErr) {
-        pushedOnline = true;
-        SyncEngine.syncItemRemarks(itemsPayload);
-      } else if (/^(P0001|42501|22|23)/.test(String(rpcErr.code || ''))) {
-        // The server REFUSED the sale (no shift, shift closed, wrong store...). Never bypass that with direct inserts.
-        refusedMessage = rpcErr.message;
-      } else {
-        const { error: orderErr } = await supabase.from('orders').insert([orderPayload]);
-        if (!orderErr) {
-          if (itemsPayload.length) await supabase.from('order_items').insert(itemsPayload);
-          if (paymentsPayload.length) await supabase.from('payments').insert(paymentsPayload);
-          pushedOnline = true;
-        }
-      }
-    }
-
-    if (refusedMessage) {
-      // put the local stock back (it was reduced optimistically), refresh the shift and keep the ticket for a retry
-      try { if (Auth.currentShop?.id) await Auth.refreshLocalCatalog(Auth.currentShop.id); } catch (e) { /* ignore */ }
-      await loadCatalogData();
-      await Shift.refresh();
-      Device.warn();
-      UI.alert(`Sale not completed: ${refusedMessage}`);
-      return null;
-    }
-
-    if (!pushedOnline) {
-      await IDB.saveOfflineOrder(fullOrder);
-    }
-  } catch (err) {
-    await IDB.saveOfflineOrder(fullOrder);
-    pushedOnline = false;
-  }
-
-  await IDB.saveReceipt(fullOrder);       // kept on the device (newest 50) so it can be viewed offline
   Cart.clearTicket(false);
   applySaleToStockLabels(itemsPayload);   // only the stock figures of the sold items change - no full catalog reload
-  return { order: fullOrder, synced: pushedOnline };
+
+  // SEND IN THE BACKGROUND, right away when the connection is there (never awaited). The sync engine removes the sale
+  // from "waiting" once the server has it, and tells the cashier if the server refuses it (see qs:sale-rejected).
+  if (Net.up()) SyncEngine.syncPendingData();
+
+  return { order: fullOrder, synced: Net.up() };
 }
+
+// The server refused a sale that was already saved on this device (e.g. the shift was closed on another device).
+// The sale is NOT lost - it stays in "waiting to sync" - but the cashier must know about it.
+window.addEventListener('qs:sale-rejected', (e) => {
+  const d = e.detail || {};
+  Device.warn();
+  UI.alert(`Sale ${d.receipt_no || ''} is saved on this device but the server did not accept it:\n\n${d.message || 'Unknown reason'}\n\nAsk a manager to check it.`, { title: 'Sale not synced' });
+});
+
 // Collision-proof document number part: YYMMDD-HHMMSS + 2 random chars (e.g. 261203-1430557K)
 function docStamp() {
   const d = new Date();

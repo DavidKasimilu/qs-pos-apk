@@ -6,6 +6,7 @@
 import { supabase, Auth } from './auth.js';
 import { IDB } from './idb.js';
 import { StaffCache } from './staff-cache.js';
+import { Net } from './net.js';
 
 export const LOCAL_ID_PREFIX = 'local-';
 export const isLocalId = (id) => typeof id === 'string' && id.startsWith(LOCAL_ID_PREFIX);
@@ -70,7 +71,7 @@ export async function fillNames(list, { network = false } = {}) {
   });
   apply();
 
-  if (network && navigator.onLine && supabase) {
+  if (network && Net.up() && supabase) {
     const missing = new Set();
     rows.forEach((s) => {
       if (s.opened_by && !s.opened_by_name) missing.add(s.opened_by);
@@ -79,7 +80,7 @@ export async function fillNames(list, { network = false } = {}) {
     const ids = [...missing].filter((id) => !isLocalId(id)).slice(0, 40);
     if (ids.length) {
       try {
-        const { data, error } = await withTimeout(supabase.from('profiles').select('id,full_name').in('id', ids), 4000, 'names');
+        const { data, error } = await withTimeout(supabase.from('profiles').select('id,full_name').in('id', ids), 2500, 'names');
         if (!error && data) {
           rememberNames(data.map((p) => [p.id, p.full_name]));
           apply();
@@ -152,21 +153,30 @@ export function baseRep(s) {
 export const zeroRep = emptyRep;
 
 // Adds orders (each with its payments) on top of a report. Used for the server's orders and for pending ones.
+// A refund is stored as its own order with a POSITIVE total and a POSITIVE cash payment (money handed back).
+// It must therefore be SUBTRACTED, never counted as a sale: it only feeds `refunds` / `byRefund`, which reduce
+// net sales and the cash expected in the drawer. (Before, it was also added to gross sales and cash sales, so the two
+// cancelled out and a refund changed nothing.)
 export function addOrders(rep, orders) {
   (orders || []).forEach((o) => {
     if (isVoid(o.order_status)) return;
-    const refund = isRefund(o.order_status);
-    const disc = num(o.discount_amount);
     const total = num(o.total);
+    if (isRefund(o.order_status)) {
+      rep.refunds += total;
+      (o.payments || []).forEach((p) => {
+        const m = p.payment_method || 'cash';
+        rep.byRefund[m] = (rep.byRefund[m] || 0) + num(p.amount);
+      });
+      return;
+    }
+    const disc = num(o.discount_amount);
     rep.discounts += disc;
     rep.gross += total + disc;
-    if (refund) rep.refunds += total;
     (o.payments || []).forEach((p) => {
       const m = p.payment_method || 'cash';
       const a = num(p.amount);
       rep.bySale[m] = (rep.bySale[m] || 0) + a;
       rep.tenderRaw += a;
-      if (refund) rep.byRefund[m] = (rep.byRefund[m] || 0) + a;
     });
   });
   return rep;
@@ -191,9 +201,15 @@ export async function totalsWithPending(s) {
   const pending = await pendingForShift(s.id);
   let sales = 0;
   let cashAdded = 0;
+  let cashRefunded = 0;
   pending.forEach((o) => {
-    // refunds change nothing here, exactly like the cash-drawer maths above (a refund is both a sale and a refund)
-    if (isVoid(o.order_status) || isRefund(o.order_status)) return;
+    if (isVoid(o.order_status)) return;
+    if (isRefund(o.order_status)) {
+      // money handed back: lowers total sales and the cash expected in the drawer
+      t.total_sales = num(t.total_sales) - num(o.total);
+      (o.payments || []).forEach((p) => { if ((p.payment_method || 'cash') === 'cash') cashRefunded += num(p.amount); });
+      return;
+    }
     sales += 1;
     t.total_sales = num(t.total_sales) + num(o.total);
     (o.payments || []).forEach((p) => {
@@ -206,6 +222,6 @@ export async function totalsWithPending(s) {
   });
   t.orders_count = num(t.orders_count) + sales;
   const baseExpected = base.expected_cash != null ? num(base.expected_cash) : num(s.opening_cash);
-  t.expected_cash = r2(baseExpected + cashAdded);
+  t.expected_cash = r2(baseExpected + cashAdded - cashRefunded);
   return t;
 }

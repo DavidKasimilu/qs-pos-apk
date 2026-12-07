@@ -1,3 +1,27 @@
+# Instant sales and shifts + refund maths fix (v1.117.0)
+
+## Why it was still slow
+Wifi / mobile data with NO working internet looks "online" to the phone (`navigator.onLine` stays true), so the app waited for the server - up to the 7-10 s timeouts - before saving a shift or a sale on the device. That wait was the lag, offline or online.
+
+## What changed
+- **`js/net.js` (new) - instant connection answer.** The app remembers what the server last did (every request reports back from `auth.js`). `Net.up()` / `Net.confirmed()` answer instantly and never wait. While the connection is down a tiny 2.5 s check runs every 4 s; the moment the server answers, `qs:net-up` fires and everything saved on the device is sent.
+- **Sales save first, send after.** A sale is written to the device in ONE transaction (stock + the sale waiting to sync + its receipt copy, `IDB.saveSaleLocally`; before: three separate writes, plus a wait for the server when "online"). The cashier waits a few milliseconds, online or offline. The send to the server starts in the background right away and a sale saved during a running sync is sent as soon as it ends. If the server refuses a sale, the cashier gets a clear message (`qs:sale-rejected`); the sale stays saved on the device, it is never lost.
+- **Opening / closing a shift is instant when the server was not heard from in the last 45 s** (opens on the device, queued, synced later). When the connection is good it still talks to the server (4 s / 8 s limit, then falls back to the device). The blocking "Shift opened offline" dialog is now a short toast.
+- **Refunds** use the same rule (instant on the device when the server is not reachable; items and payments sent together otherwise).
+- **Receipt view**: cashier / customer names come from the device first (no server lookup per receipt); item details are fetched only when missing, with a 5 s limit.
+- Sync: no 30 s poll while the connection is known to be down; the shift-history refresh no longer runs after every sale.
+
+## Loading indicators (only where time is needed)
+`UI.busy(task, 'label')` shows a spinner only if the task is still running after 300 ms, so instant actions show nothing. Used for: opening shift, closing shift, syncing sales before closing, refunds, paid in / out. The CHARGE button locks immediately and shows a spinner only after 250 ms. Cash management, shift list and shift detail show a small spinner while their first data loads.
+
+## Refund accounting fixed (cash management)
+A refund is stored as its own order with a positive total and a positive cash payment. The old maths added it to gross sales and cash sales AND to the refund totals, so the two cancelled and a refund changed nothing. Now a refund is only subtracted: net sales = sales - discounts - refunds, expected cash = opening + cash sales - cash refunds + paid in - paid out. Pending (not yet synced) refunds lower the Shift popup's total sales and expected cash too. Figures saved on the device by the previous version are ignored and rebuilt.
+Note: the Shift popup's online totals still come from the server function `get_shift_state` (not in this repo). If it also ignores refunds, Cash management (which recalculates from the orders) will be right and the popup will differ - that function needs the same rule.
+
+`sw.js` v32.
+
+---
+
 # Speed + offline shifts and receipts (v1.116.0)
 
 ## Run first (optional, recommended)

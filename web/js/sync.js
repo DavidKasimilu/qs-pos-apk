@@ -1,3 +1,4 @@
+import { Net } from './net.js';
 import { IDB } from './idb.js';
 import { supabase } from './auth.js';
 import { CONFIG } from './config.js';
@@ -5,6 +6,8 @@ import { upsertCustomerRow } from './customer-db.js';
 
 export const SyncEngine = {
   isSyncing: false,
+  _again: false,                 // a sale was saved while a sync was running: run once more right after
+  _rejectedNotified: new Set(),  // sales the server refused (the cashier is told once each)
   realtimeChannel: null,
   timer: null,
   onStatusChangeCallback: null,
@@ -82,13 +85,15 @@ export const SyncEngine = {
     if (this.timer) clearInterval(this.timer);
     // nothing runs while the app is in the background (saves battery and data); it catches up when it comes back
     this.timer = setInterval(() => {
-      if (navigator.onLine && document.visibilityState !== 'hidden') {
+      if (Net.up() && document.visibilityState !== 'hidden') {
         this.pullDeltas();
         this.syncPendingData();
       }
     }, CONFIG.SYNC?.POLL_INTERVAL_MS || 30000);
     if (!this._visBound) {
       this._visBound = true;
+      // the connection is back (see net.js): send everything that was saved on the device right away
+      window.addEventListener('qs:net-up', () => { this.syncPendingData(); this.pullDeltas(); });
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && navigator.onLine) { this.pullDeltas(); this.syncPendingData(); }
       });
@@ -161,7 +166,7 @@ export const SyncEngine = {
   },
 
   async pullDeltas() {
-    if (!navigator.onLine || this.isSyncing) return;
+    if (!Net.up() || this.isSyncing) return;
     const shopId = this.getActiveShopId();
     if (!supabase || !shopId) return;
 
@@ -196,7 +201,10 @@ export const SyncEngine = {
   },
 
   async syncPendingData() {
-    if (!navigator.onLine || this.isSyncing) return;
+    if (!navigator.onLine) return;
+    // a sale was saved while a sync is running: remember it, it is sent as soon as this run ends
+    if (this.isSyncing) { this._again = true; return; }
+    if (!Net.up()) return;     // the connection recently failed: the Net check restarts the sync when it is back
     // nothing waiting on this device: do nothing (no events, no screen updates)
     try {
       const [ob, po, pr] = await Promise.all([IDB.getOutbox(), IDB.getPendingOrders(), IDB.getPendingRefunds()]);
@@ -272,7 +280,7 @@ export const SyncEngine = {
 
           // Successfully synchronized online -> remove from outbox
           await IDB.removeOutboxItem(item.id);
-          didWork = true;
+          if (item.type === 'OPEN_SHIFT' || item.type === 'CLOSE_SHIFT') didWork = true;
         } catch (err) {
           console.warn(`[Sync] Outbox item ${item.id} (${item.type}) error:`, err);
           break; // Stop outbox processing to maintain transaction order
@@ -341,6 +349,10 @@ export const SyncEngine = {
             // direct inserts (that would skip stock deduction). Keep it pending and surface it.
             console.warn('[Sync] Sale rejected by the server, kept pending:', rpcErr.message);
             rpcRejected = true;
+            if (!this._rejectedNotified.has(order.id)) {
+              this._rejectedNotified.add(order.id);
+              window.dispatchEvent(new CustomEvent('qs:sale-rejected', { detail: { id: order.id, receipt_no: order.receipt_no, message: rpcErr.message } }));
+            }
           } else {
             console.warn('[Sync] RPC unavailable, falling back to direct table inserts:', rpcErr.message);
           }
@@ -368,7 +380,6 @@ export const SyncEngine = {
 
         await IDB.removeOfflineOrder(order.id);
         await IDB.saveReceipt(order);
-        didWork = true;
       }
 
       // 3. Process Pending Offline Refunds (no server RPC for these yet: direct table inserts only,
@@ -430,7 +441,6 @@ export const SyncEngine = {
 
         await IDB.removeOfflineRefund(refund.id);
         await IDB.saveReceipt(refund);
-        didWork = true;
       }
 
       window.dispatchEvent(new CustomEvent('sync-completed', { detail: { success: true } }));
@@ -442,6 +452,7 @@ export const SyncEngine = {
       // The on-device "last 10 shifts" list is refreshed only after something was really synced (or at most every
       // 10 minutes) - it used to run a server query every 30 seconds. Never awaited: it must not delay anything.
       if (didWork) this._refreshShiftHistoryCache(true);
+      if (this._again) { this._again = false; setTimeout(() => this.syncPendingData(), 50); }
     }
   },
 

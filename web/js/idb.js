@@ -202,6 +202,48 @@ export const IDB = {
     });
   },
 
+  // A finished sale, saved on the device in ONE transaction (stock + the order waiting to sync + the receipt copy).
+  // One disk commit instead of three, so charging stays instant even on a slow phone and online or offline alike.
+  async saveSaleLocally(order, lines) {
+    await this.ensureDb();
+    const todo = (lines || []).map((l) => ({ id: l.product_id, qty: parseFloat(l.quantity) || 0 })).filter((l) => l.id && l.qty > 0);
+    const rec = order.created_at ? order : { ...order, created_at: new Date().toISOString() };
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['cached_inventory', 'cached_catalog', 'offline_orders', 'cached_receipts'], 'readwrite');
+      tx.objectStore('offline_orders').put(rec);
+      const rs = tx.objectStore('cached_receipts');
+      rs.put(rec);
+      let seen = 0;
+      const cur = rs.index('created_at').openCursor(null, 'prev');
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) return;
+        seen += 1;
+        if (seen > this.MAX_RECEIPTS) c.delete();
+        c.continue();
+      };
+      const invStore = tx.objectStore('cached_inventory');
+      const catStore = tx.objectStore('cached_catalog');
+      const invIndex = invStore.index('product_id');
+      const stamp = new Date().toISOString();
+      todo.forEach(({ id, qty }) => {
+        const invReq = invIndex.get(id);
+        invReq.onsuccess = () => {
+          const r = invReq.result;
+          if (r) { r.quantity_on_hand = (parseFloat(r.quantity_on_hand) || 0) - qty; r.updated_at = stamp; invStore.put(r); }
+        };
+        const catReq = catStore.get(id);
+        catReq.onsuccess = () => {
+          const prod = catReq.result;
+          if (prod && prod.stock_quantity !== undefined) { prod.stock_quantity = (parseFloat(prod.stock_quantity) || 0) - qty; catStore.put(prod); }
+        };
+      });
+      tx.oncomplete = () => resolve(rec);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Could not save the sale on this device'));
+    });
+  },
+
   // Same as decrementLocalStock but for a whole sale in ONE transaction (one disk commit instead of one per line)
   async decrementLocalStockBatch(lines) {
     await this.ensureDb();

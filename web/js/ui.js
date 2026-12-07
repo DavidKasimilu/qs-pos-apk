@@ -28,7 +28,49 @@ function dialog({ title, message, buttons }) {
   });
 }
 
+// ---- Loading indicator: only for work that really takes time -------------------------------------------------
+// UI.busy(task, 'Opening shift...') runs the task and shows a spinner ONLY if it is still running after 300 ms, so
+// instant actions never flash anything. While it shows, taps are blocked (no double-taps).
+let busyShown = 0;
+function ensureBusyStyle() {
+  if (document.getElementById('qs-busy-style')) return;
+  const st = document.createElement('style');
+  st.id = 'qs-busy-style';
+  st.textContent = `
+    .qs-busy{position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.35);display:flex;align-items:center;justify-content:center;}
+    .qs-busy-box{background:#fff;border-radius:14px;padding:18px 22px;display:flex;align-items:center;gap:14px;box-shadow:0 10px 30px rgba(0,0,0,.25);font-weight:600;color:#0f172a;}
+    .qs-spin{display:inline-block;width:18px;height:18px;border:3px solid rgba(100,116,139,.35);border-top-color:#2563eb;border-radius:50%;animation:qs-spin .7s linear infinite;vertical-align:-3px;}
+    .qs-spin.light{border-color:rgba(255,255,255,.4);border-top-color:#fff;}
+    @keyframes qs-spin{to{transform:rotate(360deg)}}`;
+  document.head.appendChild(st);
+}
+ensureBusyStyle();
+
+function showBusy(label) {
+  ensureBusyStyle();
+  let el = document.getElementById('qs-busy');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'qs-busy';
+    el.className = 'qs-busy';
+    el.innerHTML = '<div class="qs-busy-box"><span class="qs-spin" style="width:26px;height:26px;"></span><span id="qs-busy-label"></span></div>';
+    document.body.appendChild(el);
+  }
+  el.querySelector('#qs-busy-label').textContent = label;
+  busyShown += 1;
+}
+function hideBusy() {
+  busyShown = Math.max(0, busyShown - 1);
+  if (!busyShown) document.getElementById('qs-busy')?.remove();
+}
+
 export const UI = {
+  busy(task, label = 'Please wait...', delay = 300) {
+    let shown = false;
+    const timer = setTimeout(() => { shown = true; showBusy(label); }, delay);
+    return Promise.resolve().then(() => (typeof task === 'function' ? task() : task))
+      .finally(() => { clearTimeout(timer); if (shown) hideBusy(); });
+  },
   // brief message at the bottom of the screen (does not block anything)
   toast(message) {
     const el = document.createElement('div');
