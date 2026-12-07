@@ -5,6 +5,7 @@ import { Router } from './router.js';
 import { Auth, supabase } from './auth.js';
 import { Cart } from './cart.js';
 import { Shift, showNotice } from './shift.js';
+import { withTimeout } from './shift-report.js';
 import { CashMgmt } from './cash-mgmt.js';
 import { Currency } from './currency.js';
 import { Prefs, Device } from './prefs.js';
@@ -813,13 +814,43 @@ function renderReceiptList() {
   container.querySelectorAll('.receipt-row').forEach((el) => { el.onclick = () => openReceiptView(el.dataset.receiptId); });
 }
 
-async function loadPastReceipts() {
-  const container = document.getElementById('receipts-list-container');
-  receiptCache = new Map();
-  receiptRows = [];
-  receiptsOffline = false;
-  let rows = null;
+// Receipts saved on this device (newest 50) plus sales/refunds still waiting to sync, for this store, newest first.
+// This is what the lists show instantly and what stays visible when there is no internet.
+async function localReceiptRows(dayStart, dayEnd) {
+  const shopId = Auth.currentShop?.id;
+  const [saved, pendingSales, pendingRefunds] = await Promise.all([
+    IDB.getLatestReceipts(IDB.MAX_RECEIPTS, shopId).catch(() => []),
+    IDB.getPendingOrders().catch(() => []),
+    IDB.getPendingRefunds().catch(() => []),
+  ]);
+  const byId = new Map();
+  [...(saved || []), ...(pendingSales || []), ...(pendingRefunds || [])].forEach((r) => {
+    if (r && r.id && (!shopId || !r.shop_id || r.shop_id === shopId)) byId.set(r.id, r);
+  });
+  return [...byId.values()]
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .filter((r) => !dayStart || (new Date(r.created_at) >= dayStart && new Date(r.created_at) < dayEnd));
+}
 
+// Server rows for the list, with this device's not-yet-synced sales kept on top (the server cannot know them yet).
+async function serverReceiptRows(dayStart, dayEnd) {
+  let query = supabase.from('orders').select('*').eq('shop_id', Auth.currentShop.id);
+  if (dayStart) query = query.gte('created_at', dayStart.toISOString()).lt('created_at', dayEnd.toISOString());
+  // "latest" shows the newest 100 (it used to pull 300 rows every time); a chosen day still shows up to 300
+  const { data, error } = await withTimeout(query.order('created_at', { ascending: false }).limit(dayStart ? 300 : 100), 10000, 'receipts');
+  if (error || !data) throw error || new Error('no data');
+  const [pendingSales, pendingRefunds] = await Promise.all([IDB.getPendingOrders().catch(() => []), IDB.getPendingRefunds().catch(() => [])]);
+  const have = new Set(data.map((r) => r.id));
+  const waiting = [...(pendingSales || []), ...(pendingRefunds || [])].filter((r) => !have.has(r.id)
+    && (!Auth.currentShop?.id || !r.shop_id || r.shop_id === Auth.currentShop.id)
+    && (!dayStart || (new Date(r.created_at) >= dayStart && new Date(r.created_at) < dayEnd)));
+  return [...waiting, ...data].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+}
+
+let receiptsSeq = 0;
+
+async function loadPastReceipts() {
+  const seq = ++receiptsSeq;
   const chip = document.getElementById('receipt-date-chip');
   if (receiptDate) {
     document.getElementById('receipt-date-chip-text').textContent = dayLabel(new Date(`${receiptDate}T00:00:00`));
@@ -830,23 +861,32 @@ async function loadPastReceipts() {
   const dayStart = receiptDate ? new Date(`${receiptDate}T00:00:00`) : null;
   const dayEnd = dayStart ? new Date(dayStart.getTime() + 86400000) : null;
 
+  const show = (rows, offline) => {
+    rows = rows.filter((r) => !isRefundStatus(r.order_status));
+    receiptsOffline = offline;
+    receiptRows = rows;
+    receiptCache = new Map();
+    rows.forEach((r) => receiptCache.set(String(r.id), r));
+    renderReceiptList();
+    return rows;
+  };
+
+  // 1) at once: the receipts saved on this device
+  let rows = show(await localReceiptRows(dayStart, dayEnd), !navigator.onLine);
+
+  // 2) then the full list from the server (if it cannot be reached the saved ones simply stay)
   if (navigator.onLine && supabase && Auth.currentShop?.id) {
-    let query = supabase.from('orders').select('*').eq('shop_id', Auth.currentShop.id);
-    if (dayStart) query = query.gte('created_at', dayStart.toISOString()).lt('created_at', dayEnd.toISOString());
-    const { data, error } = await query.order('created_at', { ascending: false }).limit(300);
-    if (!error && data) rows = data;
+    try {
+      const fresh = await serverReceiptRows(dayStart, dayEnd);
+      if (seq !== receiptsSeq) return;
+      rows = show(fresh, false);
+    } catch (e) {
+      if (seq !== receiptsSeq) return;
+      receiptsOffline = true;
+      renderReceiptList();
+    }
   }
-
-  if (!rows) {
-    const local = (await IDB.getReceipts()) || [];
-    rows = local.slice().reverse().filter((r) => !dayStart || (new Date(r.created_at) >= dayStart && new Date(r.created_at) < dayEnd));
-    receiptsOffline = true;
-  }
-
-  rows = rows.filter((r) => !isRefundStatus(r.order_status));
-  receiptRows = rows;
-  rows.forEach((r) => receiptCache.set(String(r.id), r));
-  renderReceiptList();
+  if (seq !== receiptsSeq) return;
 
   // Manage Sales on a tablet: keep a receipt open beside the list at all times -
   // the one already open if it is still in view, otherwise the latest receipt.
@@ -901,12 +941,10 @@ function renderRefundList() {
   container.querySelectorAll('[data-refund-id]').forEach((el) => { el.onclick = () => openReceiptView(el.dataset.refundId); });
 }
 
-async function loadRefunds() {
-  refundCache = new Map();
-  refundRows = [];
-  refundsOffline = false;
-  let rows = null;
+let refundsSeq = 0;
 
+async function loadRefunds() {
+  const seq = ++refundsSeq;
   const chip = document.getElementById('refund-date-chip');
   if (refundDate) {
     document.getElementById('refund-date-chip-text').textContent = dayLabel(new Date(`${refundDate}T00:00:00`));
@@ -917,23 +955,30 @@ async function loadRefunds() {
   const dayStart = refundDate ? new Date(`${refundDate}T00:00:00`) : null;
   const dayEnd = dayStart ? new Date(dayStart.getTime() + 86400000) : null;
 
+  const show = (rows, offline) => {
+    rows = rows.filter((r) => isRefundStatus(r.order_status));
+    refundsOffline = offline;
+    refundRows = rows;
+    refundCache = new Map();
+    rows.forEach((r) => { refundCache.set(String(r.id), r); receiptCache.set(String(r.id), r); }); // openReceiptView reads from receiptCache
+    renderRefundList();
+    return rows;
+  };
+
+  let rows = show(await localReceiptRows(dayStart, dayEnd), !navigator.onLine);
+
   if (navigator.onLine && supabase && Auth.currentShop?.id) {
-    let query = supabase.from('orders').select('*').eq('shop_id', Auth.currentShop.id);
-    if (dayStart) query = query.gte('created_at', dayStart.toISOString()).lt('created_at', dayEnd.toISOString());
-    const { data, error } = await query.order('created_at', { ascending: false }).limit(300);
-    if (!error && data) rows = data;
+    try {
+      const fresh = await serverReceiptRows(dayStart, dayEnd);
+      if (seq !== refundsSeq) return;
+      rows = show(fresh, false);
+    } catch (e) {
+      if (seq !== refundsSeq) return;
+      refundsOffline = true;
+      renderRefundList();
+    }
   }
-
-  if (!rows) {
-    const local = (await IDB.getReceipts()) || [];
-    rows = local.slice().reverse().filter((r) => !dayStart || (new Date(r.created_at) >= dayStart && new Date(r.created_at) < dayEnd));
-    refundsOffline = true;
-  }
-
-  rows = rows.filter((r) => isRefundStatus(r.order_status));
-  refundRows = rows;
-  rows.forEach((r) => { refundCache.set(String(r.id), r); receiptCache.set(String(r.id), r); }); // openReceiptView reads from receiptCache
-  renderRefundList();
+  if (seq !== refundsSeq) return;
 
   if (salesDetailDocked() && currentSalesTab === 'refunds') {
     const stillThere = openReceiptId && rows.some((r) => String(r.id) === String(openReceiptId));
@@ -1785,6 +1830,19 @@ function loadSettingsControls() {
   applyScanButton();
 }
 
+// After a sale only the stock of the sold items changed: update those numbers in memory and on screen
+// instead of re-reading and re-drawing the whole catalog (which made every sale slower as the catalog grew).
+function applySaleToStockLabels(lines) {
+  (lines || []).forEach((l) => {
+    const p = productsList.find((x) => x.id === l.product_id);
+    if (!p) return;
+    if (p.stock_quantity != null) p.stock_quantity = (parseFloat(p.stock_quantity) || 0) - (parseFloat(l.quantity) || 0);
+    if (p.track_inventory === false) return;
+    const sub = document.querySelector(`#pos-items-container .product-list-row[data-id="${CSS.escape(String(p.id))}"] .m-psub`);
+    if (sub && p.stock_quantity != null) sub.textContent = `${p.stock_quantity} In Stock`;
+  });
+}
+
 // Records the sale. `payments` = [{ method, amount, ref }] (one entry, or several for a split payment).
 // Returns { order, synced } on success, or null when the sale was refused (the checkout screen stays open).
 async function commitSaleTransaction(payments) {
@@ -1854,16 +1912,17 @@ async function commitSaleTransaction(payments) {
     payments: paymentsPayload
   };
 
-  for (const item of itemsPayload) {
-    await IDB.decrementLocalStock(item.product_id, item.quantity);
-  }
+  // one disk transaction for the whole sale (it used to be one per line)
+  await IDB.decrementLocalStockBatch(itemsPayload);
 
   let pushedOnline = false;
   try {
     let refusedMessage = null;
 
     if (navigator.onLine && supabase) {
-      const { error: rpcErr } = await SyncEngine.processSale(orderPayload, itemsPayload, paymentsPayload);
+      // A weak connection must not hold the cashier: after 10 seconds the sale is saved on the device and syncs
+      // later (the server ignores a sale it already has, see SyncEngine). Failing here jumps to the offline save below.
+      const { error: rpcErr } = await withTimeout(SyncEngine.processSale(orderPayload, itemsPayload, paymentsPayload), 10000, 'sale');
 
       if (!rpcErr) {
         pushedOnline = true;
@@ -1899,9 +1958,9 @@ async function commitSaleTransaction(payments) {
     pushedOnline = false;
   }
 
-  await IDB.saveReceipt(fullOrder);
+  await IDB.saveReceipt(fullOrder);       // kept on the device (newest 50) so it can be viewed offline
   Cart.clearTicket(false);
-  await loadCatalogData();
+  applySaleToStockLabels(itemsPayload);   // only the stock figures of the sold items change - no full catalog reload
   return { order: fullOrder, synced: pushedOnline };
 }
 // Collision-proof document number part: YYMMDD-HHMMSS + 2 random chars (e.g. 261203-1430557K)

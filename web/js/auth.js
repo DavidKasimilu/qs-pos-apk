@@ -4,6 +4,25 @@ import { IDB } from './idb.js';
 import { SyncEngine } from './sync.js';
 import { StaffCache } from './staff-cache.js';
 
+// A request on a weak or half-dead connection can hang for minutes. Every call to the server is cut off after
+// 20 seconds (file uploads get longer) so screens fall back to what is on the device instead of freezing.
+const REQUEST_TIMEOUT_MS = 20000;
+const UPLOAD_TIMEOUT_MS = 90000;
+function timeoutFetch(input, init = {}) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  const limit = url.includes('/storage/v1/') ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), limit);
+  // keep an abort signal the caller passed in working too
+  if (init.signal) {
+    if (init.signal.aborted) ctrl.abort();
+    else init.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  }
+  return fetch(input, { ...init, signal: ctrl.signal })
+    .catch((err) => { if (ctrl.signal.aborted && !(init.signal && init.signal.aborted)) throw new TypeError('Failed to fetch (timed out)'); throw err; })
+    .finally(() => clearTimeout(timer));
+}
+
 // Direct Supabase Client Initialization
 export const supabase = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: {
@@ -11,6 +30,7 @@ export const supabase = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_K
     autoRefreshToken: true,
     detectSessionInUrl: true,
   },
+  global: { fetch: timeoutFetch },
 });
 
 export const Auth = {

@@ -5,14 +5,14 @@ import { supabase, Auth } from './auth.js';
 import { SyncEngine } from './sync.js';
 import { IDB } from './idb.js';
 import { UI } from './ui.js';
+import { isLocalId, LOCAL_ID_PREFIX, withTimeout, fillNames, totalsWithPending } from './shift-report.js';
 
 const CACHE_KEY = 'qs_pos_shift_cache';
 const POLL_MS = 45000;
 const MANAGER_ROLES = ['admin', 'owner', 'manager'];
-// A shift opened while offline gets a temporary id until the server assigns the real one.
-const LOCAL_ID_PREFIX = 'local-';
-const isLocalId = (id) => typeof id === 'string' && id.startsWith(LOCAL_ID_PREFIX);
-const isNetworkError = (err) => /failed to fetch|network|load failed|err_internet|err_network/i.test(String(err?.message || err || ''));
+// A shift opened while offline gets a temporary id (LOCAL_ID_PREFIX) until the server assigns the real one.
+// A request that hangs on a bad connection is treated like being offline: the action is saved on the device instead.
+const isNetworkError = (err) => /failed to fetch|network|load failed|err_internet|err_network|timed out|timeout/i.test(String(err?.message || err || ''));
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (n) => (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -86,7 +86,11 @@ export const Shift = {
   async start() {
     this.active = true;
     this.mount();
-    await this.refresh();
+    // Show the last known shift at once (no waiting for the network), then confirm it in the background.
+    const shopId = Auth.currentShop?.id;
+    const cached = shopId ? this.readCache(shopId) : null;
+    if (cached && !this.state.loaded) this.apply({ loaded: true, required: !!cached.required, shift: cached.shift || null, unavailable: false });
+    this.refresh().catch(() => {});
     clearInterval(this.timer);
     this.timer = setInterval(() => { if (navigator.onLine && document.visibilityState !== 'hidden') this.refresh(); }, POLL_MS);
   },
@@ -135,7 +139,15 @@ export const Shift = {
     } catch (e) { return false; }
   },
 
-  async refresh() {
+  // Several screens ask for a refresh at the same moment (poll, cash tab, popup...): they share ONE request.
+  refresh() {
+    if (!this._inflight) this._inflight = this._refresh().finally(() => { this._inflight = null; });
+    return this._inflight;
+  },
+
+  freshWithin(ms) { return !!this.lastRefreshAt && Date.now() - this.lastRefreshAt < ms; },
+
+  async _refresh() {
     const shopId = Auth.currentShop?.id;
     if (!shopId) return;
 
@@ -143,9 +155,15 @@ export const Shift = {
 
     if (navigator.onLine && !pendingShiftOp) {
       try {
-        const { data, error } = await supabase.rpc('get_shift_state', { p_shop_id: shopId });
+        const { data, error } = await withTimeout(supabase.rpc('get_shift_state', { p_shop_id: shopId }), 8000, 'shift check');
         if (error) throw error;
+        this.lastRefreshAt = Date.now();
         this.apply({ loaded: true, required: !!data.required, shift: data.shift || null, unavailable: false });
+        // keep the on-device "last 10 shifts" list holding the shift that is running now (once per shift)
+        if (data.shift && data.shift.id !== this._historyCachedId) {
+          this._historyCachedId = data.shift.id;
+          this._cacheShiftHistoryEntry(data.shift);
+        }
         return;
       } catch (err) {
         if (isMissingFunction(err)) {
@@ -166,17 +184,19 @@ export const Shift = {
     const shopId = Auth.currentShop?.id;
     if (!navigator.onLine) return this._startShiftOffline(shopId, openingCash, notes);
     try {
-      const { data, error } = await supabase.rpc('open_shift', {
+      const { data, error } = await withTimeout(supabase.rpc('open_shift', {
         p_shop_id: shopId,
         p_opening_cash: openingCash,
         p_notes: notes || null,
         p_device: String(navigator.userAgent || '').slice(0, 120),
-      });
+      }), 7000, 'open shift');
       if (error) {
         if (isNetworkError(error)) return this._startShiftOffline(shopId, openingCash, notes);
         throw new Error(error.message);
       }
+      this.lastRefreshAt = Date.now();
       this.apply({ loaded: true, required: true, shift: data.shift, unavailable: false });
+      this._historyCachedId = data.shift?.id || null;
       this._cacheShiftHistoryEntry(data.shift);
       return { ...data, offline: false };
     } catch (err) {
@@ -227,7 +247,8 @@ export const Shift = {
     if (navigator.onLine) {
       // push every pending sale first so the shift totals are complete, and let an offline-opened shift
       // resolve to its real server id before we try to close it
-      try { await SyncEngine.syncPendingData(); } catch (e) { /* offline or sync error: handled below */ }
+      try { await withTimeout(SyncEngine.syncPendingData(), 15000, 'sync'); } catch (e) { /* offline or sync error: handled below */ }
+      this.lastRefreshAt = 0;
       await this.refresh();
       s = this.state.shift || s;
     }
@@ -244,9 +265,9 @@ export const Shift = {
 
     this.closingLocally = true;
     try {
-      const { data, error } = await supabase.rpc('close_shift', {
+      const { data, error } = await withTimeout(supabase.rpc('close_shift', {
         p_shift_id: s.id, p_actual_cash: countedCash, p_notes: notes || null,
-      });
+      }), 10000, 'close shift');
       if (error) {
         if (isNetworkError(error)) return this._closeShiftOffline(s, countedCash, notes);
         if (countedCash === null && /null|not-null|actual|cash|required|numeric|invalid|negative|0 or more|greater|enter/i.test(String(error.message))) {
@@ -254,9 +275,14 @@ export const Shift = {
         }
         throw new Error(error.message);
       }
+      this.lastRefreshAt = 0;
       await this.refresh();
       this._cacheShiftHistoryEntry(data.shift);
       return data.shift;
+    } catch (err) {
+      // the connection dropped (or hung) while closing: save the close on this device and finish it later
+      if (isNetworkError(err)) { this.closingLocally = false; return this._closeShiftOffline(s, countedCash, notes); }
+      throw err;
     } finally {
       this.closingLocally = false;
     }
@@ -267,9 +293,13 @@ export const Shift = {
   // in Cash management); the server recomputes the real numbers once the close syncs.
   async _closeShiftOffline(s, countedCash, notes) {
     const now = new Date().toISOString();
-    const expected = Number(s.totals?.expected_cash) || 0;
+    // the shift's figures include the sales saved on this device, so the closing message and the shift list are right
+    const totals = await totalsWithPending(s);
+    const expected = Number(totals.expected_cash) || 0;
     const closedShift = {
       ...s,
+      totals,
+      _merged: true,
       closed_at: now,
       closed_by: Auth.currentUser?.id || null,
       closed_by_name: Auth.currentProfile?.full_name || Auth.currentUser?.email || 'You',
@@ -300,16 +330,14 @@ export const Shift = {
     return closedShift;
   },
 
-  // Keeps a small "last 10 shifts" cache in IDB so Shift history still shows something while offline. This is
-  // always best-effort and fire-and-forget - never awaited on the sale/shift critical path.
-  async _cacheShiftHistoryEntry(shift) {
+  // Keeps the newest 10 shifts of this store on the device so Shift history works offline. One small transaction,
+  // best-effort and never awaited on the sale / shift critical path. `removeId` = temporary id of an offline shift
+  // that just got its real one (so it is not listed twice). Names are saved with the shift.
+  async _cacheShiftHistoryEntry(shift, removeId = null) {
     if (!shift || !shift.id) return;
     try {
-      const list = await IDB.getShiftHistory();
-      const next = [shift, ...list.filter((x) => x.id !== shift.id)]
-        .sort((a, b) => new Date(b.opened_at) - new Date(a.opened_at))
-        .slice(0, 10);
-      await IDB.setShiftHistory(next);
+      const [named] = await fillNames([shift], { network: false });
+      await IDB.upsertShiftHistory({ ...named, shop_id: named.shop_id || Auth.currentShop?.id || null }, removeId);
     } catch (e) { /* best-effort local cache only */ }
   },
 
@@ -383,14 +411,24 @@ export const Shift = {
       if (this.state.shift && this.state.shift.id === localId) {
         this.apply({ loaded: true, required: true, shift, unavailable: false });
       }
-      this._cacheShiftHistoryEntry(shift);
+      this._cacheShiftHistoryEntry(shift, localId);
       if (this.active) UI.toast('An offline shift has now synced');
     });
     window.addEventListener('qs:shift-close-synced', (e) => {
-      const { shift } = e.detail || {};
+      const { shift, localId } = e.detail || {};
       if (!shift) return;
-      this._cacheShiftHistoryEntry(shift);
+      this._cacheShiftHistoryEntry(shift, localId);
       if (this.active) UI.toast('An offline shift close has now synced');
+    });
+
+    // sync.js fetched the newest shifts of the store (rarely, in the background): add the names and keep 10 on the device
+    window.addEventListener('qs:shift-history-fetched', async (e) => {
+      const { shopId, rows } = e.detail || {};
+      if (!shopId || !Array.isArray(rows)) return;
+      try {
+        const named = await fillNames(rows.slice(0, 10), { network: true });
+        await IDB.replaceShiftHistory(shopId, named);
+      } catch (err) { /* best-effort */ }
     });
   },
 
@@ -435,11 +473,10 @@ export const Shift = {
       showNotice({ title: 'Not available', message: 'You do not have permission to open the shift screen.' });
       return;
     }
-    await this.refresh();
+    // Open straight away with what is known; only wait for the network when nothing is known yet
+    if (!this.state.loaded) await this.refresh();
     if (!this.state.shift) { UI.toast('No shift is open'); return; }
 
-    const s = this.state.shift;
-    const t = s.totals || {};
     const cur = esc(currency());
     const row = (label, value, strong) => `
       <div style="display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid #f1f5f9; font-size:0.9rem;">
@@ -456,8 +493,26 @@ export const Shift = {
           <h3 style="margin:0; font-size:1.15rem;">Current shift <span style="font-size:0.7rem; background:#dcfce7; color:#166534; padding:3px 8px; border-radius:99px; margin-left:6px; vertical-align:middle;">OPEN</span></h3>
           <button type="button" id="qs-shift-x" class="qs-dialog-btn primary">Close</button>
         </div>
+        <div id="qs-shift-rows"></div>
+        <div id="qs-shift-actions" style="margin-top:18px;"></div>
+      </div>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector('#qs-shift-x').onclick = () => wrap.remove();
+    wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+
+    // the summary rows (sales on this device that are still waiting to sync are included, so an offline shift shows them)
+    let expectedNow = 0;
+    const paintRows = async () => {
+      const s = this.state.shift;
+      const box = wrap.querySelector('#qs-shift-rows');
+      if (!s || !box) return;
+      const [named] = await fillNames([s], { network: false });
+      const t = await totalsWithPending(s);
+      expectedNow = t.expected_cash;
+      if (!wrap.isConnected) return;
+      box.innerHTML = `
         ${row('Started', esc(when(s.opened_at)))}
-        ${row('Started by', esc(s.opened_by_name || '-'))}
+        ${row('Started by', esc(named.opened_by_name || '-'))}
         ${row('Opening cash', `${money(s.opening_cash)} ${cur}`)}
         <div style="height:10px;"></div>
         ${row('Sales (orders)', esc(t.orders_count ?? 0))}
@@ -466,12 +521,13 @@ export const Shift = {
         ${row('Other payments', `${money(t.other_payments)} ${cur}`)}
         ${row('On credit (unpaid)', `${money(t.credit_sales)} ${cur}`)}
         ${row('Cash in / out', `${money(t.cash_in)} / ${money(t.cash_out)}`)}
-        ${row('Expected cash in drawer', `${money(t.expected_cash)} ${cur}`, true)}
-        <div id="qs-shift-actions" style="margin-top:18px;"></div>
-      </div>`;
-    document.body.appendChild(wrap);
-    wrap.querySelector('#qs-shift-x').onclick = () => wrap.remove();
-    wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+        ${row('Expected cash in drawer', `${money(t.expected_cash)} ${cur}`, true)}`;
+      const inp = wrap.querySelector('#qs-close-cash');
+      if (inp) inp.placeholder = money(t.expected_cash);
+    };
+    await paintRows();
+    // fresh numbers a moment later; the popup updates itself without touching what the person is typing
+    if (navigator.onLine && !this.freshWithin(10000)) this.refresh().then(() => { if (wrap.isConnected) paintRows(); }).catch(() => {});
 
     const actions = wrap.querySelector('#qs-shift-actions');
     if (!this.canCloseCurrent()) {
@@ -482,7 +538,7 @@ export const Shift = {
     actions.querySelector('#qs-shift-close-btn').onclick = () => {
       actions.innerHTML = `
         <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:6px;">Cash counted in the drawer (${cur}) &middot; optional</label>
-        <input id="qs-close-cash" type="number" inputmode="decimal" min="0" step="0.01" placeholder="${money(t.expected_cash)}" style="width:100%; box-sizing:border-box; padding:12px; font-size:1.1rem; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:12px;" />
+        <input id="qs-close-cash" type="number" inputmode="decimal" min="0" step="0.01" placeholder="${money(expectedNow)}" style="width:100%; box-sizing:border-box; padding:12px; font-size:1.1rem; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:12px;" />
         <input id="qs-close-notes" type="text" maxlength="200" placeholder="Note (optional)" style="width:100%; box-sizing:border-box; padding:12px; border:1.5px solid #cbd5e1; border-radius:10px; margin-bottom:14px;" />
         <button type="button" id="qs-close-confirm" class="btn-primary-blue btn-danger">CONFIRM CLOSE</button>`;
       actions.querySelector('#qs-close-confirm').onclick = async () => {

@@ -76,15 +76,23 @@ export const SyncEngine = {
     if (navigator.onLine) {
       this.pullDeltas();
       this.syncPendingData();
+      this._refreshShiftHistoryCache();    // throttled: makes sure the last 10 shifts are on the device
     }
 
     if (this.timer) clearInterval(this.timer);
+    // nothing runs while the app is in the background (saves battery and data); it catches up when it comes back
     this.timer = setInterval(() => {
-      if (navigator.onLine) {
+      if (navigator.onLine && document.visibilityState !== 'hidden') {
         this.pullDeltas();
         this.syncPendingData();
       }
     }, CONFIG.SYNC?.POLL_INTERVAL_MS || 30000);
+    if (!this._visBound) {
+      this._visBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && navigator.onLine) { this.pullDeltas(); this.syncPendingData(); }
+      });
+    }
   },
 
   setupRealtimeListeners(shopId) {
@@ -161,48 +169,27 @@ export const SyncEngine = {
       const lastSync = localStorage.getItem(CONFIG.STORAGE_KEYS.LAST_SYNC_AT) || '1970-01-01T00:00:00.000Z';
       const syncStartTime = new Date().toISOString();
 
-      // Delta: Products
-      const { data: products } = await supabase
-        .from('products')
-        .select('*')
-        .eq('shop_id', shopId)
-        .gt('updated_at', lastSync);
-      if (products && products.length) {
-        await IDB.putBatch('cached_catalog', products);
-      }
+      // the four tables are asked together (they used to be asked one after the other)
+      const delta = (table) => supabase.from(table).select('*').eq('shop_id', shopId).gt('updated_at', lastSync);
+      const [products, categories, inv, customers] = await Promise.all([
+        delta('products'), delta('categories'), delta('inventory'), delta('customers'),
+      ]);
 
-      // Delta: Categories
-      const { data: categories } = await supabase
-        .from('categories')
-        .select('*')
-        .eq('shop_id', shopId)
-        .gt('updated_at', lastSync);
-      if (categories && categories.length) {
-        await IDB.putBatch('cached_categories', categories);
-      }
+      let changed = false;
+      const save = async (res, store) => {
+        if (res.data && res.data.length) { await IDB.putBatch(store, res.data); changed = true; }
+      };
+      await Promise.all([
+        save(products, 'cached_catalog'), save(categories, 'cached_categories'),
+        save(inv, 'cached_inventory'), save(customers, 'cached_customers'),
+      ]);
 
-      // Delta: Inventory
-      const { data: inv } = await supabase
-        .from('inventory')
-        .select('*')
-        .eq('shop_id', shopId)
-        .gt('updated_at', lastSync);
-      if (inv && inv.length) {
-        await IDB.putBatch('cached_inventory', inv);
+      // only move the "last synced" mark forward when every table answered, otherwise the next pass asks again
+      if (![products, categories, inv, customers].some((r) => r.error)) {
+        localStorage.setItem(CONFIG.STORAGE_KEYS.LAST_SYNC_AT, syncStartTime);
       }
-
-      // Delta: Customers
-      const { data: customers } = await supabase
-        .from('customers')
-        .select('*')
-        .eq('shop_id', shopId)
-        .gt('updated_at', lastSync);
-      if (customers && customers.length) {
-        await IDB.putBatch('cached_customers', customers);
-      }
-
-      localStorage.setItem(CONFIG.STORAGE_KEYS.LAST_SYNC_AT, syncStartTime);
-      window.dispatchEvent(new CustomEvent('catalog-updated', { detail: { delta: true } }));
+      // the screens re-draw only when something really changed (this used to fire every 30 seconds regardless)
+      if (changed) window.dispatchEvent(new CustomEvent('catalog-updated', { detail: { delta: true } }));
     } catch (err) {
       console.warn('[Sync] Delta pull exception:', err);
     }
@@ -210,8 +197,14 @@ export const SyncEngine = {
 
   async syncPendingData() {
     if (!navigator.onLine || this.isSyncing) return;
+    // nothing waiting on this device: do nothing (no events, no screen updates)
+    try {
+      const [ob, po, pr] = await Promise.all([IDB.getOutbox(), IDB.getPendingOrders(), IDB.getPendingRefunds()]);
+      if (!ob.length && !po.length && !pr.length) return;
+    } catch (e) { /* fall through and try anyway */ }
     this.isSyncing = true;
     window.dispatchEvent(new CustomEvent('sync-started'));
+    let didWork = false;
 
     try {
       // 1. Process Outbox Queue (Mutations made while offline), oldest first - this matters for shift
@@ -270,12 +263,16 @@ export const SyncEngine = {
             const { data, error: shiftErr } = await supabase.rpc('close_shift', {
               p_shift_id: resolvedId, p_actual_cash: p.actual_cash, p_notes: p.notes || null,
             });
-            if (shiftErr) throw shiftErr;
-            window.dispatchEvent(new CustomEvent('qs:shift-close-synced', { detail: { localId: p.shift_id, shift: data?.shift || null } }));
+            // the shift was already closed on the server (the first attempt got through before the connection
+            // dropped, or another device closed it): there is nothing left to do - do not block the queue forever
+            const alreadyClosed = shiftErr && /already (been )?closed|not open|no open shift|is closed/i.test(String(shiftErr.message || ''));
+            if (shiftErr && !alreadyClosed) throw shiftErr;
+            if (!alreadyClosed) window.dispatchEvent(new CustomEvent('qs:shift-close-synced', { detail: { localId: p.shift_id, shift: data?.shift || null } }));
           }
 
           // Successfully synchronized online -> remove from outbox
           await IDB.removeOutboxItem(item.id);
+          didWork = true;
         } catch (err) {
           console.warn(`[Sync] Outbox item ${item.id} (${item.type}) error:`, err);
           break; // Stop outbox processing to maintain transaction order
@@ -332,9 +329,13 @@ export const SyncEngine = {
         try {
           const { error: rpcErr } = await this.processSale(orderPayload, itemsPayload, paymentsPayload);
 
+          const duplicate = rpcErr && (String(rpcErr.code) === '23505' || /duplicate key|already (exists|recorded|processed)/i.test(String(rpcErr.message || '')));
           if (!rpcErr) {
             pushSuccess = true;
             this.syncItemRemarks(itemsPayload);
+          } else if (duplicate) {
+            // the server already has this sale (an earlier try got through before the connection dropped)
+            pushSuccess = true;
           } else if (/^(P0001|42501|22|23)/.test(String(rpcErr.code || ''))) {
             // The server REFUSED this sale (not allowed, bad data, wrong store...). Do not bypass its checks with
             // direct inserts (that would skip stock deduction). Keep it pending and surface it.
@@ -367,6 +368,7 @@ export const SyncEngine = {
 
         await IDB.removeOfflineOrder(order.id);
         await IDB.saveReceipt(order);
+        didWork = true;
       }
 
       // 3. Process Pending Offline Refunds (no server RPC for these yet: direct table inserts only,
@@ -428,6 +430,7 @@ export const SyncEngine = {
 
         await IDB.removeOfflineRefund(refund.id);
         await IDB.saveReceipt(refund);
+        didWork = true;
       }
 
       window.dispatchEvent(new CustomEvent('sync-completed', { detail: { success: true } }));
@@ -436,23 +439,30 @@ export const SyncEngine = {
       window.dispatchEvent(new CustomEvent('sync-completed', { detail: { success: false, error: e } }));
     } finally {
       this.isSyncing = false;
-      // Keep the on-device "last 10 shifts" list fresh for offline viewing. This runs LAST and is never
-      // awaited here on purpose: it is read-only bookkeeping and must not delay or block the sync above.
-      this._refreshShiftHistoryCache();
+      // The on-device "last 10 shifts" list is refreshed only after something was really synced (or at most every
+      // 10 minutes) - it used to run a server query every 30 seconds. Never awaited: it must not delay anything.
+      if (didWork) this._refreshShiftHistoryCache(true);
     }
   },
 
-  // Best-effort, non-blocking: mirrors the shop's most recent shifts into IDB so Shift history still shows
-  // something useful when the device is offline. Failures here are silent and never affect the sync above.
-  async _refreshShiftHistoryCache() {
+  // Best-effort, non-blocking: asks for the shop's newest shifts and hands them to the Shift module (which adds the
+  // names and keeps 10 on the device) so Shift history still works offline. Failures are silent.
+  async _refreshShiftHistoryCache(force = false) {
     if (!navigator.onLine || !supabase) return;
     const shopId = this.getActiveShopId();
     if (!shopId) return;
+    const now = Date.now();
+    if (!force && this._historyAt && now - this._historyAt < 600000) return;
+    if (this._historyBusy) return;
+    this._historyBusy = true;
     try {
       const { data, error } = await supabase.from('shifts').select('*').eq('shop_id', shopId)
         .order('opened_at', { ascending: false }).limit(10);
-      if (!error && data) await IDB.setShiftHistory(data);
-    } catch (e) { /* offline-viewing cache only: never surfaced, never retried eagerly */ }
+      if (!error && data) {
+        this._historyAt = Date.now();
+        window.dispatchEvent(new CustomEvent('qs:shift-history-fetched', { detail: { shopId, rows: data } }));
+      }
+    } catch (e) { /* offline-viewing cache only: never surfaced */ } finally { this._historyBusy = false; }
   },
 
   destroy() {

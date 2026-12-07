@@ -1,3 +1,39 @@
+# Speed + offline shifts and receipts (v1.116.0)
+
+## Run first (optional, recommended)
+`supabase/04_speed_indexes.sql` - six `create index if not exists` lines. Nothing is changed or deleted; it only makes the shift and receipt screens answer faster as your data grows. No other SQL is needed.
+
+## 1. Shifts opened offline now show everything in Cash management
+- New `js/shift-report.js`: sales made on this device that have not synced yet are added to the shift figures (sales, payment types, discounts, expected cash). A shift opened offline therefore shows its real sales instead of zeros. The same numbers are used by the Shift popup and by the offline shift-close message.
+- The shift number of an offline shift shows "Pending sync" until the server gives the real one (then it is remembered, no more lookup on every refresh).
+- Cash entries (paid in / out) and the cash drawer report are kept on the device with the last synced figures, so they still open offline.
+
+## 2. Last 10 shifts saved on the device (per store)
+- `idb.js`: `upsertShiftHistory` / `replaceShiftHistory` keep the newest 10 shifts per store in ONE small transaction (no more "read everything, clear, write everything").
+- A shift opened offline is no longer listed twice once it syncs; waiting offline shifts stay on top of the server list.
+- The shift list opens instantly from the device and updates itself when the server answers.
+- Background refresh of this list: was a server query every 30 s, now only after something really synced (or every 10 min at most).
+
+## 3. Opened by / Closed by
+- Names are saved with each shift and remembered on the device (`qs_pos_person_names`), also for people who only appear as an id in the server list. Shift list, Cash management, the Shift popup and the printed shift report all show who opened and who closed it, online and offline.
+
+## 4. Receipts saved on the device (newest 50)
+- `idb.js`: `saveReceipt` keeps the newest 50 (by time) and drops older ones in the same transaction; an index on `created_at` makes it cheap. Before, receipts were never removed and were read back in random order.
+- Every sale (online or offline) and refund is saved. Past receipts / Refunds open instantly from the device, then refresh from the server. Offline sales still waiting to sync stay visible in the list even when you are back online.
+- Online list asks for the newest 100 receipts (was 300 rows every time); choosing a day still shows up to 300.
+
+## 5. General speed
+- Cash management: opens at once from saved figures, then fetches fresh ones. Orders + payments come in ONE request (was 1 + one per 100 orders), shift number / orders / cash entries are requested together (was one after another).
+- Every server request is cut off after 20 s (uploads 90 s) and shift / sale calls after 7-10 s, then the action is saved on the device. Before, a weak connection could freeze the screen for minutes.
+- Starting the app shows the last known shift immediately instead of waiting for the server.
+- Several screens asking for the shift at the same time now share one request.
+- A sale: stock is updated in one transaction (was one per line), no full catalog reload and redraw after every sale.
+- Background sync: nothing runs while the app is in the background; the 4 catalog tables are fetched together; screens redraw only when something really changed (before: every 30 s regardless); nothing happens when there is nothing to sync. The "last synced" mark only moves forward when all tables answered.
+- Sync is safer: a sale the server already has is not retried forever; a shift close the server already has no longer blocks the queue.
+- `sw.js` v31 (new file added to the cache list).
+
+---
+
 # Optional closing cash + real printer support (v1.115.0)
 
 ## Run first

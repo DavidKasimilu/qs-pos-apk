@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qs-pos-mobile-direct-v30';
+const CACHE_NAME = 'qs-pos-mobile-direct-v31';
 
 const CRITICAL_ASSETS = [
   './',
@@ -15,6 +15,7 @@ const CRITICAL_ASSETS = [
   './js/cart.js',
   './js/customers.js',
   './js/customer-db.js',
+  './js/shift-report.js',
   './js/shift.js',
   './js/cash-mgmt.js',
   './js/currency.js',

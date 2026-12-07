@@ -7,6 +7,10 @@ import { Currency } from './currency.js';
 import { printHtmlDoc } from './receipt.js';
 import { Prefs } from './prefs.js';
 import { IDB } from './idb.js';
+import {
+  isLocalId, withTimeout, fillNames, getShiftNumber, setShiftNumber, pendingForShift,
+  baseRep, zeroRep, addOrders, finalizeRep,
+} from './shift-report.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (n) => (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -27,76 +31,108 @@ let report = null;   // the numbers currently on screen (also used by Shift end 
 // ---------------------------------------------------------------------------
 // Numbers
 // ---------------------------------------------------------------------------
-async function shiftNumber(s) {
+// The shift number is looked up once and remembered (it used to cost a server round trip on every refresh).
+async function shiftNumber(s, network) {
   const direct = s.shift_number ?? s.number;
   if (direct != null) return direct;
+  if (isLocalId(s.id)) return 'Pending sync';            // the server gives the number once the shift has synced
+  const known = getShiftNumber(s.id);
+  if (known != null) return known;
+  if (!network) return '-';
   try {
-    const { count, error } = await supabase.from('shifts').select('id', { count: 'exact', head: true })
-      .eq('shop_id', Auth.currentShop.id).lte('opened_at', s.opened_at);
-    if (!error && count != null) return count;
+    const { count, error } = await withTimeout(supabase.from('shifts').select('id', { count: 'exact', head: true })
+      .eq('shop_id', Auth.currentShop.id).lte('opened_at', s.opened_at), 6000, 'shift number');
+    if (!error && count != null) { setShiftNumber(s.id, count); return count; }
   } catch (e) { /* fall through */ }
   return '-';
 }
 
+// Orders of the shift WITH their payments in one request (was: one request for orders + one per 100 orders for payments).
 async function loadOrders(s) {
-  const { data: orders, error } = await supabase.from('orders')
-    .select('id,total,discount_amount,order_status').eq('shift_id', s.id);
+  const emb = await withTimeout(supabase.from('orders')
+    .select('id,total,discount_amount,order_status,payments(order_id,payment_method,amount)')
+    .eq('shift_id', s.id), 9000, 'orders');
+  if (!emb.error && Array.isArray(emb.data)) return emb.data.map((o) => ({ ...o, payments: o.payments || [] }));
+
+  // fallback when the database cannot embed payments: the old two-step way, but the payment batches run together
+  const { data: orders, error } = await withTimeout(supabase.from('orders')
+    .select('id,total,discount_amount,order_status').eq('shift_id', s.id), 9000, 'orders');
   if (error) throw error;
-  const live = (orders || []).filter((o) => !/cancel|void/i.test(String(o.order_status || '')));
-  const ids = live.map((o) => o.id);
-  const pays = [];
-  for (let i = 0; i < ids.length; i += 100) {
-    const { data, error: e2 } = await supabase.from('payments')
-      .select('order_id,payment_method,amount').in('order_id', ids.slice(i, i + 100));
-    if (e2) throw e2;
-    pays.push(...(data || []));
-  }
-  return { live, pays };
+  const ids = (orders || []).map((o) => o.id);
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 100) batches.push(ids.slice(i, i + 100));
+  const results = await Promise.all(batches.map((b) => withTimeout(supabase.from('payments')
+    .select('order_id,payment_method,amount').in('order_id', b), 9000, 'payments')));
+  const byOrder = new Map();
+  results.forEach((r) => {
+    if (r.error) throw r.error;
+    (r.data || []).forEach((p) => { if (!byOrder.has(p.order_id)) byOrder.set(p.order_id, []); byOrder.get(p.order_id).push(p); });
+  });
+  return (orders || []).map((o) => ({ ...o, payments: byOrder.get(o.id) || [] }));
 }
 
-async function compute(s = Shift.state.shift) {
-  if (!s) return null;
-  const t = s.totals || {};
-  const rep = {
-    shift: s, number: await shiftNumber(s),
-    start: Number(s.opening_cash) || 0,
-    cashSale: Number(t.cash_sales) || 0, cashRefund: 0,
-    advance: 0, creditSettle: 0,
-    paidIn: Number(t.cash_in) || 0, paidOut: Number(t.cash_out) || 0,
-    gross: Number(t.total_sales) || 0, refunds: 0, discounts: 0, creditNote: 0,
-    tendered: (Number(t.cash_sales) || 0) + (Number(t.other_payments) || 0),
-    bySale: { cash: Number(t.cash_sales) || 0 }, byRefund: {},
-    partial: false,
-  };
-  if (Number(t.other_payments)) rep.bySale.other = Number(t.other_payments);
+async function loadEntriesFor(s) {
+  const { data, error } = await withTimeout(supabase.from('cash_transactions').select('*')
+    .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: false }), 9000, 'cash entries');
+  if (error) throw error;
+  return data || [];
+}
 
-  if (navigator.onLine && supabase) {
+const clone = (v) => JSON.parse(JSON.stringify(v));
+
+// Builds the figures of a shift.
+//  network:false -> instant, from what is on this device (last synced figures + sales still waiting on this device)
+//  network:true  -> fresh figures from the server (requests run together), saved on the device for next time
+async function compute(s0, { network = true } = {}) {
+  if (!s0) return null;
+  const online = network && navigator.onLine && !!supabase && !isLocalId(s0.id);   // a temporary id is unknown to the server
+  const [[s], number, pending, snap] = await Promise.all([
+    fillNames([s0], { network: online }),
+    shiftNumber(s0, online),
+    s0._merged ? [] : pendingForShift(s0.id),
+    IDB.getShiftReport(s0.id).catch(() => null),
+  ]);
+
+  let rep = null;
+  let entries = null;
+  let note = '';
+  let failed = false;
+  if (online) {
     try {
-      const { live, pays } = await loadOrders(s);
-      const refundIds = new Set(live.filter((o) => /refund|return/i.test(String(o.order_status || ''))).map((o) => o.id));
-      rep.discounts = live.reduce((a, o) => a + (Number(o.discount_amount) || 0), 0);
-      rep.gross = live.reduce((a, o) => a + (Number(o.total) || 0), 0) + rep.discounts;
-      rep.refunds = live.filter((o) => refundIds.has(o.id)).reduce((a, o) => a + (Number(o.total) || 0), 0);
-      rep.bySale = {}; rep.byRefund = {};
-      let tender = 0;
-      pays.forEach((p) => {
-        const m = p.payment_method || 'cash', a = Number(p.amount) || 0;
-        rep.bySale[m] = (rep.bySale[m] || 0) + a;
-        tender += a;
-        if (refundIds.has(p.order_id)) rep.byRefund[m] = (rep.byRefund[m] || 0) + a;
-      });
-      rep.cashSale = rep.bySale.cash || 0;
-      rep.cashRefund = rep.byRefund.cash || 0;
-      rep.tendered = tender - rep.refunds;
+      const [orders, ents] = await Promise.all([
+        loadOrders(s0),
+        s0.closed_at ? Promise.resolve(null) : loadEntriesFor(s0).catch(() => null),
+      ]);
+      rep = zeroRep(s0);
+      addOrders(rep, orders);
+      entries = ents;
+      // only what the server knows is saved; sales waiting on the device are added on top every time
+      IDB.saveShiftReport(s0.id, Auth.currentShop?.id, { ...clone(rep), entries, at: Date.now() }).catch(() => {});
     } catch (err) {
-      console.warn('[CashMgmt] using the shift totals only:', err.message || err);
-      rep.partial = true;
+      console.warn('[CashMgmt] using the saved figures:', err.message || err);
+      failed = true;
     }
-  } else rep.partial = true;
-
-  if (s.closed_at && s.actual_cash != null) rep.actual = Number(s.actual_cash);
-  rep.net = rep.gross - rep.refunds - rep.discounts - rep.creditNote;
-  rep.expected = r2(rep.start + rep.cashSale + rep.advance + rep.creditSettle - rep.cashRefund + rep.paidIn - rep.paidOut);
+  }
+  const plus = pending.length ? ` plus ${pending.length} sale(s) saved on this device` : '';
+  if (!rep) {
+    if (snap?.rep) {
+      rep = clone(snap.rep); entries = rep.entries || null;
+      note = `${failed ? 'Could not reach the server' : 'Offline'}: showing the last synced figures${plus}.`;
+    } else {
+      rep = baseRep(s0);
+      note = `${failed ? 'Could not reach the server' : 'Offline'}: showing the last known totals${plus}. Connect to the internet for the full breakdown.`;
+    }
+  } else if (pending.length) {
+    note = `${pending.length} sale(s) made on this device are still waiting to sync and are included.`;
+  }
+  delete rep.entries;
+  if (pending.length) addOrders(rep, pending);
+  finalizeRep(rep, s);
+  rep.shift = s;
+  rep.number = number;
+  rep.entries = entries;
+  rep.note = note;
+  rep.partial = !!note;
   return rep;
 }
 
@@ -143,30 +179,48 @@ function render(rep, target = 'cm-body') {
     </div>
     <div class="cm-card"><h4>Payment type wise sale</h4>${list(rep.bySale, 'No sales yet.')}</div>
     <div class="cm-card"><h4>Payment types wise refunds</h4>${list(rep.byRefund, 'No refunds.')}</div>
-    ${rep.partial ? '<p class="cm-note">Offline: showing the last known shift totals. Connect to the internet for the full breakdown.</p>' : ''}`;
+    ${rep.note ? `<p class="cm-note">${esc(rep.note)}</p>` : ''}`;
 }
 
-async function refresh() {
+let refreshSeq = 0;
+
+// Opens at once from the device (cached figures + this device's pending sales), then swaps in fresh server figures.
+// `force` skips the "shift was just checked" shortcut (after a paid in / out or a shift end).
+async function refresh(force = false) {
   if (!$('cm-body')) return;
+  const seq = ++refreshSeq;
   Currency.applyLabels();
-  await Shift.refresh();
-  report = await compute();
-  render(report);
-  await loadEntries();
+  const paint = (rep) => {
+    if (seq !== refreshSeq) return false;      // a newer refresh has started: this result is old
+    report = rep;
+    render(rep);
+    paintEntries(rep);
+    return true;
+  };
+
+  const known = Shift.state.shift;
+  if (!Shift.state.loaded) {
+    if (!report) $('cm-body').innerHTML = '<div class="cm-card"><p class="cm-empty">Loading...</p></div>';
+  } else if (known && (!report || report.shift?.id !== known.id)) {
+    paint(await compute(known, { network: false }));          // instant
+  }
+
+  if (force || !navigator.onLine || !Shift.freshWithin(15000)) await Shift.refresh();
+  if (seq !== refreshSeq) return;
+  const s = Shift.state.shift;
+  if (!s) { paint(null); return; }
+  paint(await compute(s));
 }
 
-async function loadEntries() {
+function paintEntries(rep) {
   const list = $('cash-entries-list');
-  const s = Shift.state.shift;
   if (!list) return;
-  if (!s) { list.innerHTML = ''; return; }
-  if (!navigator.onLine || !supabase) {
-    list.innerHTML = '<p class="cm-empty">Connect to the internet to see cash entries.</p>';
+  if (!rep) { list.innerHTML = ''; return; }
+  const data = rep.entries;
+  if (!data) {
+    list.innerHTML = `<p class="cm-empty">${navigator.onLine ? 'Loading cash entries...' : 'Cash entries are not saved on this device yet. Connect to the internet to see them.'}</p>`;
     return;
   }
-  const { data, error } = await supabase.from('cash_transactions').select('*')
-    .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: false });
-  if (error) { list.innerHTML = `<p class="cm-empty" style="color:#b91c1c;">${esc(error.message)}</p>`; return; }
   list.innerHTML = data.length ? data.map((c) => `
     <div class="cm-entry">
       <div><div style="font-weight:600;">${c.action_type === 'in' ? 'Paid in' : 'Paid out'}${c.note ? ' - ' + esc(c.note) : ''}</div>
@@ -185,17 +239,19 @@ async function buildDrawerReportRows() {
   if (!s) return [];
   const start = Number(s.opening_cash) || 0;
   const rows = [{ time: s.opened_at, reason: 'Open Balance', amount: start, balance: start }];
-  if (navigator.onLine && supabase) {
-    const { data, error } = await supabase.from('cash_transactions').select('*')
-      .eq('shop_id', Auth.currentShop.id).gte('created_at', s.opened_at).order('created_at', { ascending: true });
-    if (!error && data) {
-      let bal = start;
-      data.forEach((c) => {
-        const amt = (c.action_type === 'in' ? 1 : -1) * (Number(c.amount) || 0);
-        bal = r2(bal + amt);
-        rows.push({ time: c.created_at, reason: c.action_type === 'in' ? (c.note ? `Paid in - ${c.note}` : 'Paid in') : (c.note ? `Paid out - ${c.note}` : 'Paid out'), amount: amt, balance: bal });
-      });
-    }
+  // online: fresh list; offline (or slow): the entries saved on this device with the last figures
+  let data = null;
+  if (navigator.onLine && supabase && !isLocalId(s.id)) {
+    try { data = (await loadEntriesFor(s)).slice().reverse(); } catch (e) { data = null; }
+  }
+  if (!data && report?.entries) data = report.entries.slice().reverse();
+  if (data) {
+    let bal = start;
+    data.forEach((c) => {
+      const amt = (c.action_type === 'in' ? 1 : -1) * (Number(c.amount) || 0);
+      bal = r2(bal + amt);
+      rows.push({ time: c.created_at, reason: c.action_type === 'in' ? (c.note ? `Paid in - ${c.note}` : 'Paid in') : (c.note ? `Paid out - ${c.note}` : 'Paid out'), amount: amt, balance: bal });
+    });
   }
   return rows;
 }
@@ -282,7 +338,7 @@ async function runShiftEnd() {
       title: closed._offline ? 'Shift closed offline' : 'Shift closed',
       message: `${offlinePrefix}Total sales: ${money(closed.totals?.total_sales)} ${Currency.code}\nExpected cash: ${money(closed.expected_cash)}${cashLines}`,
     });
-    await refresh();
+    await refresh(true);
   } catch (err) {
     UI.alert(err.message || String(err));
   } finally {
@@ -307,7 +363,7 @@ async function saveAction(type) {
     }]);
     if (error) throw error;
     amountEl.value = ''; noteEl.value = '';
-    await refresh();
+    await refresh(true);
     $('dt-available').textContent = `${Currency.code} ${money(report ? report.expected : 0)}`;
     UI.toast(type === 'in' ? 'Paid in recorded' : 'Paid out recorded');
   } catch (err) {
@@ -336,33 +392,55 @@ function renderHistoryRows(rows) {
   }).join('');
 }
 
+let historySeq = 0;
+let detailSeq = 0;
+
+// Newest 10 shifts saved on this device for this store (names included)
+const localHistory = (shopId) => IDB.getShiftHistory(shopId).catch(() => []);
+
 async function openHistory() {
   openSub('screen-shift-history');
   const box = $('sh-list');
-  box.innerHTML = '<p class="cm-empty">Loading...</p>';
+  const seq = ++historySeq;
+  const shopId = Auth.currentShop?.id;
+
+  // 1) instant: the copy kept on this device
+  const saved = await localHistory(shopId);
+  historyRows = saved;
+  box.innerHTML = saved.length ? renderHistoryRows(saved) : '<p class="cm-empty">Loading...</p>';
 
   if (!navigator.onLine || !supabase) {
-    // Offline: fall back to the last-known 10 shifts cached on this device (see Shift._cacheShiftHistoryEntry
-    // and SyncEngine._refreshShiftHistoryCache), newest first.
-    historyRows = (await IDB.getShiftHistory()).sort((a, b) => new Date(b.opened_at) - new Date(a.opened_at));
-    box.innerHTML = historyRows.length
-      ? renderHistoryRows(historyRows) + '<p class="cm-empty">Offline: showing the last 10 shifts saved on this device.</p>'
+    box.innerHTML = saved.length
+      ? renderHistoryRows(saved) + '<p class="cm-empty">Offline: showing the last 10 shifts saved on this device.</p>'
       : '<p class="cm-empty">No shifts saved on this device yet. Connect to the internet to see shift history.</p>';
     return;
   }
 
+  // 2) then the server's list
   try {
-    const { data, error } = await supabase.from('shifts').select('*').eq('shop_id', Auth.currentShop.id)
-      .order('opened_at', { ascending: false }).limit(50);
+    const { data, error } = await withTimeout(supabase.from('shifts').select('*').eq('shop_id', shopId)
+      .order('opened_at', { ascending: false }).limit(50), 9000, 'shift list');
     if (error) throw error;
-    historyRows = data || [];
-    box.innerHTML = renderHistoryRows(historyRows);
-    // keep the offline "last 10" cache fresh too; never blocks or delays what is already on screen
-    IDB.setShiftHistory(historyRows.slice(0, 10)).catch(() => {});
+    if (seq !== historySeq) return;
+    // shifts opened / closed offline that the server has not received yet stay visible on top
+    const serverIds = new Set((data || []).map((x) => x.id));
+    const waiting = saved.filter((x) => isLocalId(x.id) && !serverIds.has(x.id));
+    let rows = [...waiting, ...(data || [])];
+    rows = await fillNames(rows, { network: false });          // names known on this device show at once
+    historyRows = rows;
+    box.innerHTML = renderHistoryRows(rows);
+    // names still unknown are looked up (one small request), then the list and the device copy are updated
+    const better = await fillNames(rows, { network: true });
+    if (seq !== historySeq) return;
+    historyRows = better;
+    if (better.some((x, i) => x.opened_by_name !== rows[i].opened_by_name || x.closed_by_name !== rows[i].closed_by_name)) {
+      box.innerHTML = renderHistoryRows(better);
+    }
+    IDB.replaceShiftHistory(shopId, better.filter((x) => !isLocalId(x.id))).catch(() => {});
   } catch (err) {
-    historyRows = await IDB.getShiftHistory();
-    box.innerHTML = historyRows.length
-      ? renderHistoryRows(historyRows) + `<p class="cm-empty">Could not reach the server (${esc(err.message || err)}). Showing the last 10 shifts saved on this device.</p>`
+    if (seq !== historySeq) return;
+    box.innerHTML = saved.length
+      ? renderHistoryRows(saved) + `<p class="cm-empty">Could not reach the server. Showing the last 10 shifts saved on this device.</p>`
       : `<p class="cm-empty">Shift history is not available: ${esc(err.message || err)}</p>`;
   }
 }
@@ -371,12 +449,19 @@ async function openShiftDetail(x) {
   openSub('screen-shift-detail');
   detailRep = null;
   const body = $('sd-body');
+  const seq = ++detailSeq;
   body.innerHTML = '<p class="cm-empty">Loading...</p>';
   try {
-    detailRep = await compute(x);
+    detailRep = await compute(x, { network: false });          // instant, from the device
     render(detailRep, 'sd-body');
+    if (navigator.onLine) {
+      const fresh = await compute(x);
+      if (seq !== detailSeq) return;
+      detailRep = fresh;
+      render(fresh, 'sd-body');
+    }
   } catch (err) {
-    body.innerHTML = `<p class="cm-empty">${esc(err.message || err)}</p>`;
+    if (seq === detailSeq) body.innerHTML = `<p class="cm-empty">${esc(err.message || err)}</p>`;
   }
 }
 
@@ -393,7 +478,7 @@ function printReport(rep) {
   <style>@page{size:${w}mm auto;margin:2mm}body{font-family:monospace;font-size:${w === 80 ? 13 : 11}px;width:${w - 6}mm;margin:0 auto;color:#000}
   h3{text-align:center;margin:4px 0}h4{margin:10px 0 3px;border-bottom:1px dashed #000}table{width:100%;border-collapse:collapse}td{padding:1px 0}.c{text-align:center}</style></head><body>
   <h3>${esc(Auth.currentShop?.name || 'Shift report')}</h3><div class="c">SHIFT REPORT</div>
-  <table>${r('Shift number', rep.number)}${r('Opened by', s.opened_by_name || '-')}${r('Opened', fmtDateTime(s.opened_at))}${r('Printed', fmtDateTime(new Date().toISOString()))}</table>
+  <table>${r('Shift number', rep.number)}${r('Opened by', s.opened_by_name || '-')}${r('Opened', fmtDateTime(s.opened_at))}${s.closed_at ? r('Closed by', s.closed_by_name || s.closed_by_user || '-') + r('Closed', fmtDateTime(s.closed_at)) : ''}${r('Printed', fmtDateTime(new Date().toISOString()))}</table>
   <h4>Cash drawer</h4><table>${r('Starting cash', money(rep.start))}${r('Cash sale', money(rep.cashSale))}${r('Advance payment', money(rep.advance))}${r('Cash credit settlements', money(rep.creditSettle))}${r('Cash refund', money(rep.cashRefund))}${r('Paid in', money(rep.paidIn))}${r('Paid out', money(rep.paidOut))}${r('Expected cash', money(rep.expected), true)}${rep.actual != null ? r('Actual cash', money(rep.actual)) + r('Difference', money(rep.actual - rep.expected), true) : ''}</table>
   <h4>Sales summary</h4><table>${r('Gross sales', money(rep.gross), true)}${r('Refunds', money(rep.refunds))}${r('Discounts', money(rep.discounts))}${r('Credit note', money(rep.creditNote))}${r('Net sales', money(rep.net), true)}${r('Total tendered', money(rep.tendered), true)}</table>
   <h4>Payment type wise sale</h4><table>${pay(rep.bySale)}</table>
@@ -404,7 +489,7 @@ function printReport(rep) {
 
 // ---------------------------------------------------------------------------
 export const CashMgmt = {
-  refresh,
+  refresh: (force) => refresh(force === true),
   init() {
     $('btn-cm-shift-end')?.addEventListener('click', openShiftEnd);
     $('btn-cm-drawer')?.addEventListener('click', () => {

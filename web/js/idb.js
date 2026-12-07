@@ -1,7 +1,10 @@
 export const IDB = {
   dbName: 'qs_mobile_pos_db',
-  dbVersion: 6,
+  dbVersion: 7,
   db: null,
+  MAX_RECEIPTS: 50,   // newest receipts kept on the device for offline viewing
+  MAX_SHIFTS: 10,     // newest shifts kept on the device per store
+  MAX_REPORTS: 12,    // cached shift reports (cash management figures)
 
   async init() {
     if (this.db) return this.db;
@@ -23,7 +26,8 @@ export const IDB = {
           'cached_receipts',
           'cash_shifts',
           'inventory_logs',
-          'outbox'
+          'outbox',
+          'shift_reports'
         ];
 
         stores.forEach((storeName) => {
@@ -58,6 +62,12 @@ export const IDB = {
             }
           }
         });
+
+        // v7: newest-first lookups and trimming of the on-device receipts without reading every row
+        if (db.objectStoreNames.contains('cached_receipts')) {
+          const rs = e.target.transaction.objectStore('cached_receipts');
+          if (!rs.indexNames.contains('created_at')) rs.createIndex('created_at', 'created_at', { unique: false });
+        }
       };
 
       request.onsuccess = (e) => {
@@ -148,7 +158,7 @@ export const IDB = {
 
   // Remove everything read-only that belongs to the previous user/company (pending offline sales are kept)
   async clearReadCaches() {
-    for (const storeName of ['cached_catalog', 'cached_inventory', 'cached_categories', 'cached_customers', 'cached_receipts']) {
+    for (const storeName of ['cached_catalog', 'cached_inventory', 'cached_categories', 'cached_customers', 'cached_receipts', 'cash_shifts', 'shift_reports']) {
       try { await this.setAll(storeName, []); } catch (e) { /* store may not exist yet */ }
     }
   },
@@ -192,6 +202,34 @@ export const IDB = {
     });
   },
 
+  // Same as decrementLocalStock but for a whole sale in ONE transaction (one disk commit instead of one per line)
+  async decrementLocalStockBatch(lines) {
+    await this.ensureDb();
+    const todo = (lines || []).map((l) => ({ id: l.product_id, qty: parseFloat(l.quantity) || 0 })).filter((l) => l.id && l.qty > 0);
+    if (!todo.length) return;
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['cached_inventory', 'cached_catalog'], 'readwrite');
+      const invStore = tx.objectStore('cached_inventory');
+      const catStore = tx.objectStore('cached_catalog');
+      const invIndex = invStore.index('product_id');
+      const stamp = new Date().toISOString();
+      todo.forEach(({ id, qty }) => {
+        const invReq = invIndex.get(id);
+        invReq.onsuccess = () => {
+          const rec = invReq.result;
+          if (rec) { rec.quantity_on_hand = (parseFloat(rec.quantity_on_hand) || 0) - qty; rec.updated_at = stamp; invStore.put(rec); }
+        };
+        const catReq = catStore.get(id);
+        catReq.onsuccess = () => {
+          const prod = catReq.result;
+          if (prod && prod.stock_quantity !== undefined) { prod.stock_quantity = (parseFloat(prod.stock_quantity) || 0) - qty; catStore.put(prod); }
+        };
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+
   // Catalog Helpers
   async getCatalog() { return this.getAll('cached_catalog'); },
   async setCatalog(items) { return this.setAll('cached_catalog', items); },
@@ -222,12 +260,125 @@ export const IDB = {
   async saveOfflineRefund(order) { return this.putItem('offline_refunds', order); },
   async getPendingRefunds() { return this.getAll('offline_refunds'); },
   async removeOfflineRefund(orderId) { return this.deleteItem('offline_refunds', orderId); },
-  async getReceipts() { return this.getAll('cached_receipts'); },
-  async saveReceipt(receipt) { return this.putItem('cached_receipts', receipt); },
+  // Receipts kept on the device: the newest MAX_RECEIPTS only. The index on created_at means saving one receipt
+  // never reads the whole store, and old ones are dropped inside the same transaction as the save.
+  async saveReceipt(receipt) {
+    await this.ensureDb();
+    const rec = receipt.created_at ? receipt : { ...receipt, created_at: new Date().toISOString() };
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('cached_receipts', 'readwrite');
+      const store = tx.objectStore('cached_receipts');
+      store.put(rec);
+      let seen = 0;
+      const cur = store.index('created_at').openCursor(null, 'prev');
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) return;
+        seen += 1;
+        if (seen > this.MAX_RECEIPTS) c.delete();
+        c.continue();
+      };
+      tx.oncomplete = () => resolve(rec);
+      tx.onerror = () => reject(tx.error);
+    });
+  },
 
-  // Shift History Helpers (last-known shifts, cached for offline viewing only - see Shift module)
-  async getShiftHistory() { return this.getAll('cash_shifts'); },
-  async setShiftHistory(list) { return this.setAll('cash_shifts', list || []); },
+  // newest first, at most `limit`, optionally only one store's receipts (reads only what it returns)
+  async getLatestReceipts(limit = this.MAX_RECEIPTS, shopId = null) {
+    await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const out = [];
+      const tx = this.db.transaction('cached_receipts', 'readonly');
+      const req = tx.objectStore('cached_receipts').index('created_at').openCursor(null, 'prev');
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c || out.length >= limit) return resolve(out);
+        const v = c.value;
+        if (!shopId || !v.shop_id || v.shop_id === shopId) out.push(v);
+        c.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
+  async getReceipts() { return this.getLatestReceipts(); },
+
+  // Shift History Helpers (last MAX_SHIFTS shifts per store, cached for offline viewing - see Shift module)
+  async getShiftHistory(shopId = null) {
+    const all = await this.getAll('cash_shifts');
+    return all.filter((x) => !shopId || !x.shop_id || x.shop_id === shopId)
+      .sort((a, b) => new Date(b.opened_at) - new Date(a.opened_at));
+  },
+
+  // Adds / updates ONE shift in a single transaction and drops anything beyond the newest MAX_SHIFTS of that store.
+  // `removeId` is the temporary id of a shift opened offline that has just received its real server id.
+  // Names already known are never lost when a fresher copy arrives without them.
+  async upsertShiftHistory(shift, removeId = null) {
+    await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('cash_shifts', 'readwrite');
+      const store = tx.objectStore('cash_shifts');
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const list = req.result || [];
+        const old = list.find((x) => x.id === shift.id) || (removeId ? list.find((x) => x.id === removeId) : null);
+        const merged = { ...shift };
+        if (old) ['opened_by_name', 'closed_by_name'].forEach((k) => { if (!merged[k] && old[k]) merged[k] = old[k]; });
+        if (removeId && removeId !== shift.id) store.delete(removeId);
+        store.put(merged);
+        const sameShop = list.filter((x) => x.id !== shift.id && x.id !== removeId && x.shop_id === merged.shop_id);
+        [merged, ...sameShop].sort((a, b) => new Date(b.opened_at) - new Date(a.opened_at))
+          .slice(this.MAX_SHIFTS).forEach((x) => store.delete(x.id));
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+
+  // Replaces one store's cached shifts with the newest MAX_SHIFTS just fetched (other stores are left alone).
+  async replaceShiftHistory(shopId, rows) {
+    await this.ensureDb();
+    const fresh = (rows || []).slice(0, this.MAX_SHIFTS).map((r) => ({ ...r, shop_id: r.shop_id || shopId }));
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('cash_shifts', 'readwrite');
+      const store = tx.objectStore('cash_shifts');
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const list = req.result || [];
+        const keepIds = new Set(fresh.map((r) => r.id));
+        list.forEach((x) => {
+          // a shift still waiting to reach the server (temporary id) must survive a refresh from the server
+          const pendingLocal = typeof x.id === 'string' && x.id.startsWith('local-');
+          if ((x.shop_id === shopId || !x.shop_id) && !keepIds.has(x.id) && !pendingLocal) store.delete(x.id);
+        });
+        fresh.forEach((r) => {
+          const old = list.find((x) => x.id === r.id);
+          if (old) ['opened_by_name', 'closed_by_name'].forEach((k) => { if (!r[k] && old[k]) r[k] = old[k]; });
+          store.put(r);
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  async setShiftHistory(list) { return this.setAll('cash_shifts', (list || []).slice(0, this.MAX_SHIFTS)); },
+
+  // Cash management figures per shift (server-side numbers only), so the screen can open at once and offline.
+  async saveShiftReport(id, shopId, rep) {
+    await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('shift_reports', 'readwrite');
+      const store = tx.objectStore('shift_reports');
+      store.put({ id, shop_id: shopId || null, rep, at: Date.now() });
+      const req = store.getAll();
+      req.onsuccess = () => {
+        (req.result || []).filter((x) => x.id !== id).sort((a, b) => b.at - a.at)
+          .slice(this.MAX_REPORTS - 1).forEach((x) => store.delete(x.id));
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  async getShiftReport(id) { return this.getItem('shift_reports', id); },
 
   // Re-points any offline orders/refunds that were recorded against a locally-opened shift (a temporary
   // id used before that shift reached the server) to the real shift id once the open syncs successfully.
