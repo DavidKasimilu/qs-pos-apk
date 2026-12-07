@@ -9,6 +9,10 @@ import { UI } from './ui.js';
 const CACHE_KEY = 'qs_pos_shift_cache';
 const POLL_MS = 45000;
 const MANAGER_ROLES = ['admin', 'owner', 'manager'];
+// A shift opened while offline gets a temporary id until the server assigns the real one.
+const LOCAL_ID_PREFIX = 'local-';
+const isLocalId = (id) => typeof id === 'string' && id.startsWith(LOCAL_ID_PREFIX);
+const isNetworkError = (err) => /failed to fetch|network|load failed|err_internet|err_network/i.test(String(err?.message || err || ''));
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (n) => (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -120,11 +124,24 @@ export const Shift = {
     this.render();
   },
 
+  // True while an offline shift open/close for this shop is still waiting to reach the server. While that is
+  // the case the server's own view is stale by definition (it does not know about it yet), so a normal refresh
+  // must not let it overwrite what we already know locally - it would look like the shift vanished or reopened.
+  async _hasPendingShiftOp(shopId) {
+    try {
+      const outbox = await IDB.getOutbox();
+      return outbox.some((item) => (item.type === 'OPEN_SHIFT' || item.type === 'CLOSE_SHIFT')
+        && (!item.payload?.shop_id || item.payload.shop_id === shopId));
+    } catch (e) { return false; }
+  },
+
   async refresh() {
     const shopId = Auth.currentShop?.id;
     if (!shopId) return;
 
-    if (navigator.onLine) {
+    const pendingShiftOp = await this._hasPendingShiftOp(shopId);
+
+    if (navigator.onLine && !pendingShiftOp) {
       try {
         const { data, error } = await supabase.rpc('get_shift_state', { p_shop_id: shopId });
         if (error) throw error;
@@ -147,26 +164,82 @@ export const Shift = {
   // ------------------------------------------------------------------ actions
   async startShift(openingCash, notes) {
     const shopId = Auth.currentShop?.id;
-    const { data, error } = await supabase.rpc('open_shift', {
-      p_shop_id: shopId,
-      p_opening_cash: openingCash,
-      p_notes: notes || null,
-      p_device: String(navigator.userAgent || '').slice(0, 120),
+    if (!navigator.onLine) return this._startShiftOffline(shopId, openingCash, notes);
+    try {
+      const { data, error } = await supabase.rpc('open_shift', {
+        p_shop_id: shopId,
+        p_opening_cash: openingCash,
+        p_notes: notes || null,
+        p_device: String(navigator.userAgent || '').slice(0, 120),
+      });
+      if (error) {
+        if (isNetworkError(error)) return this._startShiftOffline(shopId, openingCash, notes);
+        throw new Error(error.message);
+      }
+      this.apply({ loaded: true, required: true, shift: data.shift, unavailable: false });
+      this._cacheShiftHistoryEntry(data.shift);
+      return { ...data, offline: false };
+    } catch (err) {
+      if (!navigator.onLine || isNetworkError(err)) return this._startShiftOffline(shopId, openingCash, notes);
+      throw err;
+    }
+  },
+
+  // Opens the shift on this device only, and queues it to be told to the server once back online. Sales can
+  // proceed immediately (allowsSales() only needs state.shift to be truthy) - nothing waits on connectivity.
+  async _startShiftOffline(shopId, openingCash, notes) {
+    const now = new Date().toISOString();
+    const openedCash = Number(openingCash) || 0;
+    const localShift = {
+      id: `${LOCAL_ID_PREFIX}${crypto.randomUUID()}`,
+      shop_id: shopId,
+      opened_at: now,
+      opened_by: Auth.currentUser?.id || null,
+      opened_by_name: Auth.currentProfile?.full_name || Auth.currentUser?.email || 'You',
+      opening_cash: openedCash,
+      notes: notes || null,
+      closed_at: null,
+      totals: {
+        orders_count: 0, total_sales: 0, cash_sales: 0, other_payments: 0,
+        credit_sales: 0, cash_in: 0, cash_out: 0, expected_cash: openedCash,
+      },
+      _offline: true,
+    };
+
+    await IDB.queueOutbox('OPEN_SHIFT', {
+      shop_id: shopId,
+      localId: localShift.id,
+      opening_cash: openedCash,
+      notes: notes || null,
+      device: String(navigator.userAgent || '').slice(0, 120),
+      opened_at: now,
     });
-    if (error) throw new Error(error.message);
-    this.apply({ loaded: true, required: true, shift: data.shift, unavailable: false });
-    return data;
+
+    this.apply({ loaded: true, required: true, shift: localShift, unavailable: false });
+    this._cacheShiftHistoryEntry(localShift);
+    return { shift: localShift, created: true, offline: true };
   },
 
   async closeShift(countedCash, notes) {
-    const s = this.state.shift;
+    let s = this.state.shift;
     if (!s) throw new Error('There is no open shift.');
 
-    // push every pending sale first so the shift totals are complete
-    try { await SyncEngine.syncPendingData(); } catch (e) { /* offline: handled below */ }
+    if (navigator.onLine) {
+      // push every pending sale first so the shift totals are complete, and let an offline-opened shift
+      // resolve to its real server id before we try to close it
+      try { await SyncEngine.syncPendingData(); } catch (e) { /* offline or sync error: handled below */ }
+      await this.refresh();
+      s = this.state.shift || s;
+    }
+
     const pending = await IDB.getPendingOrders();
     if (pending.length && !await UI.confirm(`${pending.length} sale(s) on this device have not synced yet.\nThey will still be counted once they sync. Close the shift anyway?`)) {
       return null;
+    }
+
+    // still offline, or the open from earlier could not be resolved to a real id yet: close locally instead
+    if (!navigator.onLine || isLocalId(s.id)) {
+      return this._closeShiftOffline(s, countedCash, notes);
     }
 
     this.closingLocally = true;
@@ -175,23 +248,75 @@ export const Shift = {
         p_shift_id: s.id, p_actual_cash: countedCash, p_notes: notes || null,
       });
       if (error) {
+        if (isNetworkError(error)) return this._closeShiftOffline(s, countedCash, notes);
         if (countedCash === null && /null|not-null|actual|cash|required|numeric|invalid|negative|0 or more|greater|enter/i.test(String(error.message))) {
           throw new Error('The server still requires a cash count (server said: "' + error.message + '"). close_shift in Supabase must be updated to accept an empty count.');
         }
         throw new Error(error.message);
       }
       await this.refresh();
+      this._cacheShiftHistoryEntry(data.shift);
       return data.shift;
     } finally {
       this.closingLocally = false;
     }
   },
 
+  // Closes the shift on this device only, and queues it to be told to the server once back online. Expected
+  // cash and totals are the last values we knew locally (the usual "offline" snapshot already used elsewhere
+  // in Cash management); the server recomputes the real numbers once the close syncs.
+  async _closeShiftOffline(s, countedCash, notes) {
+    const now = new Date().toISOString();
+    const expected = Number(s.totals?.expected_cash) || 0;
+    const closedShift = {
+      ...s,
+      closed_at: now,
+      closed_by: Auth.currentUser?.id || null,
+      closed_by_name: Auth.currentProfile?.full_name || Auth.currentUser?.email || 'You',
+      actual_cash: countedCash,
+      notes: notes || s.notes || null,
+      expected_cash: expected,
+      cash_variance: countedCash == null ? null : Number((countedCash - expected).toFixed(2)),
+      _offline: true,
+    };
+
+    await IDB.queueOutbox('CLOSE_SHIFT', {
+      shop_id: Auth.currentShop?.id || s.shop_id || null,
+      shift_id: s.id,
+      actual_cash: countedCash,
+      notes: notes || null,
+      closed_at: now,
+    });
+
+    this.closingLocally = true;
+    try {
+      this.apply({ loaded: true, required: true, shift: null, unavailable: false });
+    } finally {
+      this.closingLocally = false;
+    }
+
+    // last, and never awaited here: a local bookkeeping cache must never hold up closing the shift
+    this._cacheShiftHistoryEntry(closedShift);
+    return closedShift;
+  },
+
+  // Keeps a small "last 10 shifts" cache in IDB so Shift history still shows something while offline. This is
+  // always best-effort and fire-and-forget - never awaited on the sale/shift critical path.
+  async _cacheShiftHistoryEntry(shift) {
+    if (!shift || !shift.id) return;
+    try {
+      const list = await IDB.getShiftHistory();
+      const next = [shift, ...list.filter((x) => x.id !== shift.id)]
+        .sort((a, b) => new Date(b.opened_at) - new Date(a.opened_at))
+        .slice(0, 10);
+      await IDB.setShiftHistory(next);
+    } catch (e) { /* best-effort local cache only */ }
+  },
+
   // ------------------------------------------------------------------ UI
   // Start flow: "Open Shift" (amount) -> "Start Shift" (are you sure?) -> shift opens.
   async beginStart() {
     if (!this.canStart()) return;
-    if (!navigator.onLine) return UI.alert('You are offline. Connect to the internet to start a shift.');
     const raw = await UI.prompt('Enter shift opening amount', {
       title: 'Open Shift', value: '0.00', okLabel: 'Open shift',
       validate: (v) => { const n = parseFloat(v === '' ? '0' : v); return Number.isNaN(n) || n < 0 ? 'Enter 0 or more.' : ''; },
@@ -204,7 +329,11 @@ export const Shift = {
     if (!ok) return;
     try {
       const res = await this.startShift(cash, null);
-      if (!res.created) showNotice({ title: 'Shift already running', message: 'A shift was already started for this store. You have joined it.' });
+      if (res.offline) {
+        showNotice({ title: 'Shift opened offline', message: 'You are offline. The shift was opened and saved on this device, and will sync automatically once the internet connection is restored.' });
+      } else if (!res.created) {
+        showNotice({ title: 'Shift already running', message: 'A shift was already started for this store. You have joined it.' });
+      }
     } catch (err) {
       UI.alert(err.message);
     }
@@ -245,6 +374,24 @@ export const Shift = {
     window.addEventListener('qs:need-shift', () => this.render());
     window.addEventListener('online', () => this.active && this.refresh());
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.active) this.refresh(); });
+
+    // A shift opened/closed offline just reached the server (see sync.js): adopt its real id and totals
+    // right away instead of waiting for the next poll, and let the person know it is no longer just local.
+    window.addEventListener('qs:shift-open-synced', (e) => {
+      const { localId, shift } = e.detail || {};
+      if (!shift) return;
+      if (this.state.shift && this.state.shift.id === localId) {
+        this.apply({ loaded: true, required: true, shift, unavailable: false });
+      }
+      this._cacheShiftHistoryEntry(shift);
+      if (this.active) UI.toast('An offline shift has now synced');
+    });
+    window.addEventListener('qs:shift-close-synced', (e) => {
+      const { shift } = e.detail || {};
+      if (!shift) return;
+      this._cacheShiftHistoryEntry(shift);
+      if (this.active) UI.toast('An offline shift close has now synced');
+    });
   },
 
   render() {
@@ -274,8 +421,8 @@ export const Shift = {
       } else if (this.canStart()) {
         title.textContent = 'Open shift to continue';
         btn.style.display = '';
-        btn.disabled = !navigator.onLine;
-        if (!navigator.onLine) sub.textContent = 'You are offline. Connect to the internet to start a shift.';
+        btn.disabled = false;
+        if (!navigator.onLine) sub.textContent = 'You are offline. The shift will be saved on this device and synced once you are back online.';
       } else {
         title.textContent = 'No shift is open';
         sub.textContent = 'You do not have permission to start a shift. Ask a manager or administrator to start one.';
@@ -353,9 +500,10 @@ export const Shift = {
           const cashLines = closed.actual_cash == null
             ? '\nCash count: skipped'
             : `\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${currency()}`;
+          const offlinePrefix = closed._offline ? 'You are offline. The shift was closed and saved on this device, and will sync automatically once the internet connection is restored.\n\n' : '';
           showNotice({
-            title: 'Shift closed',
-            message: `Total sales: ${money(closed.totals?.total_sales)} ${currency()}\nExpected cash: ${money(closed.expected_cash)}${cashLines}`,
+            title: closed._offline ? 'Shift closed offline' : 'Shift closed',
+            message: `${offlinePrefix}Total sales: ${money(closed.totals?.total_sales)} ${currency()}\nExpected cash: ${money(closed.expected_cash)}${cashLines}`,
           });
         } catch (err) {
           UI.alert(err.message);

@@ -314,13 +314,13 @@ function buildSideMenus() {
     sales.appendChild(nav);
     nav.querySelectorAll('[data-t]').forEach((b) => {
       b.onclick = () => {
-        document.querySelector(`#sales-title-menu [data-sales-tab="${b.dataset.t}"]`)?.click();
+        window.dispatchEvent(new CustomEvent('qs:switch-sales-tab', { detail: { tab: b.dataset.t } }));
         nav.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === b));
       };
     });
-    const cashBtn = document.querySelector('#sales-title-menu [data-sales-tab="cash"]');
-    const syncCash = () => nav.querySelector('[data-t="cash"]').classList.toggle('hidden', !!cashBtn?.classList.contains('hidden'));
-    if (cashBtn) new MutationObserver(syncCash).observe(cashBtn, { attributes: true, attributeFilter: ['class'] });
+    // staff do not see Cash management (app.js dispatches this whenever role access is (re)applied)
+    const syncCash = () => nav.querySelector('[data-t="cash"]')?.classList.toggle('hidden', !!window.__qsStaffHideCashMgmt);
+    window.addEventListener('qs:role-access-applied', syncCash);
     syncCash();
   }
 }

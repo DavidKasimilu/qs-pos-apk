@@ -351,8 +351,10 @@ function applyRoleAccess() {
   });
   const shiftOpt = document.getElementById('opt-shift');
   if (shiftOpt) { shiftOpt.classList.toggle('drawer-disabled', !menuRight('pos.shift')); shiftOpt.disabled = !menuRight('pos.shift'); }
-  // staff do not see Cash management in Manage Sales
-  document.querySelector('#sales-title-menu [data-sales-tab="cash"]')?.classList.toggle('hidden', staff);
+  // staff do not see Cash management in Manage Sales (tablet left-hand nav; phones reach it from the hub list)
+  document.querySelector('#tb-sales-nav [data-t="cash"]')?.classList.toggle('hidden', staff);
+  window.__qsStaffHideCashMgmt = staff;
+  window.dispatchEvent(new CustomEvent('qs:role-access-applied', { detail: { staff } }));
 }
 
 // =========================================================================
@@ -1095,6 +1097,9 @@ function showSalesTab(tab) {
   document.getElementById('btn-receipts-date').classList.toggle('hidden', tab === 'cash');
   document.getElementById('btn-cm-history').classList.toggle('hidden', tab !== 'cash');
   document.getElementById('btn-cm-print').classList.toggle('hidden', tab === 'receipts');
+  // The title dropdown (switch to Refunds) is only offered from Past receipts; Cash management has none.
+  document.getElementById('sales-title-btn').classList.toggle('no-dropdown', tab !== 'receipts');
+  document.getElementById('sales-title-menu').classList.add('hidden');
   document.querySelectorAll('#screen-sales .tab-content').forEach((c) => c.classList.add('hidden'));
   document.getElementById(`tab-sales-${tab}`).classList.remove('hidden');
   if (tab === 'cash') { closeReceiptView(); refreshCashTab(); }
@@ -1129,13 +1134,21 @@ function bindReceiptScreens() {
   document.getElementById('msh-row-receipts').onclick = () => { Router.navigate('sales'); showSalesTab('receipts'); };
   document.getElementById('msh-row-cash').onclick = () => { Router.navigate('sales'); showSalesTab('cash'); };
 
-  // title dropdown: Past receipts / Cash management / Refunds
+  // title dropdown: only available from Past receipts, and only offers Refunds (see showSalesTab)
   const titleMenu = document.getElementById('sales-title-menu');
-  document.getElementById('sales-title-btn').onclick = (e) => { e.stopPropagation(); titleMenu.classList.toggle('hidden'); };
+  document.getElementById('sales-title-btn').onclick = (e) => {
+    e.stopPropagation();
+    if (currentSalesTab !== 'receipts') return;
+    titleMenu.classList.toggle('hidden');
+  };
   titleMenu.querySelectorAll('[data-sales-tab]').forEach((b) => {
     b.onclick = () => { titleMenu.classList.add('hidden'); showSalesTab(b.dataset.salesTab); };
   });
   document.addEventListener('click', () => { menu.classList.add('hidden'); titleMenu.classList.add('hidden'); });
+
+  // tablet left-hand nav (pos-layout.js) asks for a tab switch this way instead of clicking a dropdown item,
+  // since the dropdown itself no longer carries "Past receipts" / "Cash management" entries
+  window.addEventListener('qs:switch-sales-tab', (e) => { if (e.detail?.tab) showSalesTab(e.detail.tab); });
 
   // search + date (Past receipts)
   document.getElementById('inp-receipt-search').oninput = (e) => { receiptQuery = e.target.value; renderReceiptList(); };

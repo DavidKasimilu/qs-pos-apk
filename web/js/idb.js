@@ -225,6 +225,24 @@ export const IDB = {
   async getReceipts() { return this.getAll('cached_receipts'); },
   async saveReceipt(receipt) { return this.putItem('cached_receipts', receipt); },
 
+  // Shift History Helpers (last-known shifts, cached for offline viewing only - see Shift module)
+  async getShiftHistory() { return this.getAll('cash_shifts'); },
+  async setShiftHistory(list) { return this.setAll('cash_shifts', list || []); },
+
+  // Re-points any offline orders/refunds that were recorded against a locally-opened shift (a temporary
+  // id used before that shift reached the server) to the real shift id once the open syncs successfully.
+  async remapShiftId(oldId, newId) {
+    if (!oldId || !newId || oldId === newId) return;
+    for (const storeName of ['offline_orders', 'offline_refunds']) {
+      const rows = await this.getAll(storeName);
+      const affected = rows.filter((r) => r.shift_id === oldId);
+      if (affected.length) {
+        affected.forEach((r) => { r.shift_id = newId; });
+        await this.putBatch(storeName, affected);
+      }
+    }
+  },
+
   // Outbox Queue Helpers
   async getOutbox() { return this.getAll('outbox'); },
   async queueOutbox(actionType, payload) {

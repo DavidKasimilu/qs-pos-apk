@@ -214,8 +214,11 @@ export const SyncEngine = {
     window.dispatchEvent(new CustomEvent('sync-started'));
 
     try {
-      // 1. Process Outbox Queue (Mutations made while offline)
+      // 1. Process Outbox Queue (Mutations made while offline), oldest first - this matters for shift
+      // open/close: an open recorded offline must reach the server before the matching close does.
       const outbox = await IDB.getOutbox();
+      outbox.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+      this._shiftIdMap = new Map(); // local (offline) shift id -> real server id, resolved within this pass
       for (const item of outbox) {
         try {
           // Customers
@@ -246,6 +249,29 @@ export const SyncEngine = {
           else if (item.type === 'SALE_ORDER') {
             const { error: saleErr } = await this.processSale(item.payload.order, item.payload.items, item.payload.payments);
             if (saleErr) throw saleErr;
+          }
+          // Shift opened while offline -> tell the server now that we are back online
+          else if (item.type === 'OPEN_SHIFT') {
+            const p = item.payload;
+            const { data, error: shiftErr } = await supabase.rpc('open_shift', {
+              p_shop_id: p.shop_id, p_opening_cash: p.opening_cash, p_notes: p.notes || null, p_device: p.device,
+            });
+            if (shiftErr) throw shiftErr;
+            if (data?.shift?.id) {
+              this._shiftIdMap.set(p.localId, data.shift.id);
+              await IDB.remapShiftId(p.localId, data.shift.id);
+            }
+            window.dispatchEvent(new CustomEvent('qs:shift-open-synced', { detail: { localId: p.localId, shift: data?.shift || null } }));
+          }
+          // Shift closed while offline -> same idea; resolve a same-pass local id if the open was offline too
+          else if (item.type === 'CLOSE_SHIFT') {
+            const p = item.payload;
+            const resolvedId = this._shiftIdMap.get(p.shift_id) || p.shift_id;
+            const { data, error: shiftErr } = await supabase.rpc('close_shift', {
+              p_shift_id: resolvedId, p_actual_cash: p.actual_cash, p_notes: p.notes || null,
+            });
+            if (shiftErr) throw shiftErr;
+            window.dispatchEvent(new CustomEvent('qs:shift-close-synced', { detail: { localId: p.shift_id, shift: data?.shift || null } }));
           }
 
           // Successfully synchronized online -> remove from outbox
@@ -410,7 +436,23 @@ export const SyncEngine = {
       window.dispatchEvent(new CustomEvent('sync-completed', { detail: { success: false, error: e } }));
     } finally {
       this.isSyncing = false;
+      // Keep the on-device "last 10 shifts" list fresh for offline viewing. This runs LAST and is never
+      // awaited here on purpose: it is read-only bookkeeping and must not delay or block the sync above.
+      this._refreshShiftHistoryCache();
     }
+  },
+
+  // Best-effort, non-blocking: mirrors the shop's most recent shifts into IDB so Shift history still shows
+  // something useful when the device is offline. Failures here are silent and never affect the sync above.
+  async _refreshShiftHistoryCache() {
+    if (!navigator.onLine || !supabase) return;
+    const shopId = this.getActiveShopId();
+    if (!shopId) return;
+    try {
+      const { data, error } = await supabase.from('shifts').select('*').eq('shop_id', shopId)
+        .order('opened_at', { ascending: false }).limit(10);
+      if (!error && data) await IDB.setShiftHistory(data);
+    } catch (e) { /* offline-viewing cache only: never surfaced, never retried eagerly */ }
   },
 
   destroy() {

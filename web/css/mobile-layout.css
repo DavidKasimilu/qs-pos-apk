@@ -486,6 +486,9 @@
 
 /* ---- Past receipts + receipt view ---- */
 .sales-title-btn { display: flex; align-items: center; gap: 2px; background: none; border: 0; color: #fff; font-size: 1.1rem; font-weight: 600; padding: 8px 6px; }
+/* Cash management (and Refunds) have no dropdown - only Past receipts offers one, to switch to Refunds */
+.sales-title-btn.no-dropdown { pointer-events: none; }
+.sales-title-btn.no-dropdown svg { display: none; }
 .pop-menu { margin-top: var(--sat, 0px); position: absolute; z-index: 400; min-width: 190px; background: #fff; border-radius: 4px; box-shadow: 0 4px 16px rgba(0,0,0,.28); padding: 6px 0; }
 .pop-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 15px 20px; font-size: 1.05rem; color: #1f2937; }
 .pop-menu button:active { background: #f1f5f9; }
@@ -584,6 +587,7 @@ body.shift-locked .pos-charge-bar { opacity: .55; pointer-events: none; }
 .sh-txt { flex: 1; display: flex; flex-direction: column; gap: 4px; padding: 6px 0 14px; border-bottom: 1px solid #e0e0e0; }
 .sh-txt b { font-size: 1.15rem; font-weight: 500; color: #212121; }
 .sh-txt small { font-size: 1rem; color: #757575; }
+.sh-txt .sh-people { font-size: .82rem; color: #94a3b8; }
 .cm-meta3 { padding-top: 0; }
 
 /* drawer transaction */

@@ -6,6 +6,7 @@ import { UI } from './ui.js';
 import { Currency } from './currency.js';
 import { printHtmlDoc } from './receipt.js';
 import { Prefs } from './prefs.js';
+import { IDB } from './idb.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (n) => (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -276,7 +277,11 @@ async function runShiftEnd() {
     const cashLines = closed.actual_cash == null
       ? '\nCash count: skipped'
       : `\nCounted cash: ${money(closed.actual_cash)}\nDifference: ${diff > 0 ? '+' : ''}${money(diff)} ${Currency.code}`;
-    showNotice({ title: 'Shift closed', message: `Total sales: ${money(closed.totals?.total_sales)} ${Currency.code}\nExpected cash: ${money(closed.expected_cash)}${cashLines}` });
+    const offlinePrefix = closed._offline ? 'You are offline. The shift was closed and saved on this device, and will sync automatically once the internet connection is restored.\n\n' : '';
+    showNotice({
+      title: closed._offline ? 'Shift closed offline' : 'Shift closed',
+      message: `${offlinePrefix}Total sales: ${money(closed.totals?.total_sales)} ${Currency.code}\nExpected cash: ${money(closed.expected_cash)}${cashLines}`,
+    });
     await refresh();
   } catch (err) {
     UI.alert(err.message || String(err));
@@ -316,24 +321,49 @@ const fmtDay = (d) => d.toLocaleDateString('en-US', { month: 'short', day: '2-di
 const fmtTime = (d) => d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 const CLOCK = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l3.5 3.5"/></svg>';
 
+// Shared by the live (online) list and the offline/fallback cache so both look the same.
+function renderHistoryRows(rows) {
+  if (!rows.length) return '<p class="cm-empty">No shifts found.</p>';
+  return rows.map((x, i) => {
+    const o = new Date(x.opened_at);
+    const range = `${fmtTime(o)} - ${x.closed_at ? fmtTime(new Date(x.closed_at)) : 'Open'}`;
+    const openedBy = esc(x.opened_by_name || '-');
+    const people = x.closed_at
+      ? `Opened by ${openedBy} &middot; Closed by ${esc(x.closed_by_name || x.closed_by_user || '-')}`
+      : `Opened by ${openedBy}`;
+    return `<button type="button" class="sh-item" data-i="${i}"><span class="sh-ico">${CLOCK}</span>
+      <span class="sh-txt"><b>${esc(fmtDay(o))}</b><small>${esc(range)}</small><small class="sh-people">${people}</small></span></button>`;
+  }).join('');
+}
+
 async function openHistory() {
   openSub('screen-shift-history');
   const box = $('sh-list');
   box.innerHTML = '<p class="cm-empty">Loading...</p>';
-  if (!navigator.onLine || !supabase) { box.innerHTML = '<p class="cm-empty">Connect to the internet to see shift history.</p>'; return; }
+
+  if (!navigator.onLine || !supabase) {
+    // Offline: fall back to the last-known 10 shifts cached on this device (see Shift._cacheShiftHistoryEntry
+    // and SyncEngine._refreshShiftHistoryCache), newest first.
+    historyRows = (await IDB.getShiftHistory()).sort((a, b) => new Date(b.opened_at) - new Date(a.opened_at));
+    box.innerHTML = historyRows.length
+      ? renderHistoryRows(historyRows) + '<p class="cm-empty">Offline: showing the last 10 shifts saved on this device.</p>'
+      : '<p class="cm-empty">No shifts saved on this device yet. Connect to the internet to see shift history.</p>';
+    return;
+  }
+
   try {
     const { data, error } = await supabase.from('shifts').select('*').eq('shop_id', Auth.currentShop.id)
       .order('opened_at', { ascending: false }).limit(50);
     if (error) throw error;
     historyRows = data || [];
-    box.innerHTML = historyRows.length ? historyRows.map((x, i) => {
-      const o = new Date(x.opened_at);
-      const range = `${fmtTime(o)} - ${x.closed_at ? fmtTime(new Date(x.closed_at)) : 'Open'}`;
-      return `<button type="button" class="sh-item" data-i="${i}"><span class="sh-ico">${CLOCK}</span>
-        <span class="sh-txt"><b>${esc(fmtDay(o))}</b><small>${esc(range)}</small></span></button>`;
-    }).join('') : '<p class="cm-empty">No shifts found.</p>';
+    box.innerHTML = renderHistoryRows(historyRows);
+    // keep the offline "last 10" cache fresh too; never blocks or delays what is already on screen
+    IDB.setShiftHistory(historyRows.slice(0, 10)).catch(() => {});
   } catch (err) {
-    box.innerHTML = `<p class="cm-empty">Shift history is not available: ${esc(err.message || err)}</p>`;
+    historyRows = await IDB.getShiftHistory();
+    box.innerHTML = historyRows.length
+      ? renderHistoryRows(historyRows) + `<p class="cm-empty">Could not reach the server (${esc(err.message || err)}). Showing the last 10 shifts saved on this device.</p>`
+      : `<p class="cm-empty">Shift history is not available: ${esc(err.message || err)}</p>`;
   }
 }
 
