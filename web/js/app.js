@@ -1864,6 +1864,10 @@ async function commitSaleTransaction(payments) {
     UI.alert('Start a shift before making sales.');
     return null;
   }
+  if (!Auth.currentShop?.id) {
+    UI.alert('Connect to the internet once to confirm your store before selling offline.');
+    return null;
+  }
 
   const totals = Cart.getTotals();
   const receiptNo = `QS-M-${docStamp()}`;

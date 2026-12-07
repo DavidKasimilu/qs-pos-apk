@@ -226,16 +226,32 @@ export const Auth = {
       if (cachedProfile || cachedUser) {
         this.currentUser = cachedUser;
         this.currentProfile = cachedProfile;
-        
-        const country = cachedProfile?.country || 'Kenya';
-        const defaultCurrency = this.getCurrencyForCountry(country);
 
-        this.currentShop = cachedProfile?.shops || {
-          id: localStorage.getItem(CONFIG.STORAGE_KEYS.ACTIVE_SHOP) || 'offline_shop',
-          name: cachedProfile?.full_name ? `${cachedProfile.full_name}'s Shop` : 'QuickSell Terminal',
-          currency: defaultCurrency
-        };
+        // Only trust a shop that the server already confirmed for this exact person - from a prior
+        // successful syncSession() (cachedProfile.shops), or from the allowed-shops list cached by
+        // ShopSwitch, which is also only ever written from a server response (see shop-switch.js).
+        // Never invent a placeholder shop: a shift or sale saved under a made-up id can never be
+        // accepted when it syncs, and offline selling must not let that happen silently.
+        let confirmedShop = cachedProfile?.shops || null;
+        if (!confirmedShop) {
+          const activeId = localStorage.getItem(CONFIG.STORAGE_KEYS.ACTIVE_SHOP);
+          if (activeId) {
+            try {
+              const c = JSON.parse(localStorage.getItem('qs_pos_allowed_shops') || 'null');
+              if (c && c.personId === cachedProfile?.id && Array.isArray(c.list)) {
+                confirmedShop = c.list.find((s) => s.id === activeId) || null;
+              }
+            } catch (e) { /* ignore */ }
+          }
+        }
 
+        if (!confirmedShop) {
+          this.currentShop = null;
+          this.lastRejection = 'Connect to the internet once to confirm your store before selling offline.';
+          return null;   // same shape the online path returns when no store is confirmed yet
+        }
+
+        this.currentShop = confirmedShop;
         this.applyOperator();
         return { user: this.currentUser, profile: this.currentProfile, shop: this.currentShop };
       }

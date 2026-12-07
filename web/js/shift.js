@@ -183,6 +183,9 @@ export const Shift = {
   // ------------------------------------------------------------------ actions
   async startShift(openingCash, notes) {
     const shopId = Auth.currentShop?.id;
+    // Never start a shift (online or offline) without a shop id the server has already confirmed for
+    // this person - see Auth.restoreCachedSession(). A shift queued without one can never sync.
+    if (!shopId) throw new Error('Connect to the internet once to confirm your store before starting a shift.');
     // No recent answer from the server (offline, or wifi without internet): open on the device AT ONCE.
     // Nothing waits on a connection that is not there; the shift is told to the server later (outbox).
     if (!Net.confirmed()) return this._startShiftOffline(shopId, openingCash, notes);
