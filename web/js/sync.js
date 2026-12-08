@@ -58,6 +58,37 @@ export const SyncEngine = {
     return supabase.rpc('process_pos_sale', args);
   },
 
+  // Shifts: calls `<fn>_as` so the server records the person who REALLY did it (not whoever owns the login session
+  // after a fast PIN unlock or while offline). Falls back to the plain function until 05_refund_stock_and_shift_people.sql
+  // has been run.
+  _asMissing: {},
+  async rpcAs(fn, by, args) {
+    if (by && !this._asMissing[fn]) {
+      const res = await supabase.rpc(`${fn}_as`, { p_by: by, ...args });
+      const msg = res.error?.message || '';
+      const missing = res.error && (res.error.code === 'PGRST202' || /could not find the function|schema cache/i.test(msg));
+      if (!missing) return res;
+      this._asMissing[fn] = true;
+    }
+    return supabase.rpc(fn, args);
+  },
+
+  // A refund: the server records it AND puts the stock back in one step (safe to retry). `missing: true` = the
+  // server does not have the function yet (the caller then falls back to plain inserts, which cannot restore stock).
+  _refundFnMissing: false,
+  async processRefund(order, items, payments) {
+    if (this._refundFnMissing) return { error: null, missing: true };
+    const res = await supabase.rpc('process_pos_refund_as', {
+      p_cashier_id: order.cashier_id || Auth.currentUser?.id || null, p_order: order, p_items: items, p_payments: payments,
+    });
+    const msg = res.error?.message || '';
+    if (res.error && (res.error.code === 'PGRST202' || /could not find the function|schema cache/i.test(msg))) {
+      this._refundFnMissing = true;
+      return { error: null, missing: true };
+    }
+    return res;
+  },
+
   // Item remarks (e.g. "Extra hot"). They travel inside the sale; this call makes sure they are stored on the order
   // lines even when the server's sale function ignores unknown fields. Failures are harmless (the sale is already saved).
   // The ids a refusal depends on (store, cashier, signed-in session, shift) - shown in the message so a permission
@@ -268,7 +299,7 @@ export const SyncEngine = {
           // Shift opened while offline -> tell the server now that we are back online
           else if (item.type === 'OPEN_SHIFT') {
             const p = item.payload;
-            const { data, error: shiftErr } = await supabase.rpc('open_shift', {
+            const { data, error: shiftErr } = await this.rpcAs('open_shift', p.by, {
               p_shop_id: p.shop_id, p_opening_cash: p.opening_cash, p_notes: p.notes || null, p_device: p.device,
             });
             if (shiftErr) throw shiftErr;
@@ -282,7 +313,7 @@ export const SyncEngine = {
           else if (item.type === 'CLOSE_SHIFT') {
             const p = item.payload;
             const resolvedId = this._shiftIdMap.get(p.shift_id) || p.shift_id;
-            const { data, error: shiftErr } = await supabase.rpc('close_shift', {
+            const { data, error: shiftErr } = await this.rpcAs('close_shift', p.by, {
               p_shift_id: resolvedId, p_actual_cash: p.actual_cash, p_notes: p.notes || null,
             });
             // the shift was already closed on the server (the first attempt got through before the connection
@@ -414,10 +445,16 @@ export const SyncEngine = {
         await IDB.saveReceipt(order);
       }
 
-      // 3. Process Pending Offline Refunds (no server RPC for these yet: direct table inserts only,
-      //    never routed through process_pos_sale which is written for sales, not returns).
+      // 3. Process Pending Offline Refunds. The server records the refund AND puts the stock back in one step
+      //    (process_pos_refund_as). Until that function exists, the old direct inserts are used (no stock restore).
       const pendingRefunds = await IDB.getPendingRefunds();
       for (const refund of pendingRefunds) {
+        // a refund made in a shift that is still only on this device waits until that shift has synced
+        if (typeof refund.shift_id === 'string' && refund.shift_id.startsWith('local-')) {
+          const mapped = this._shiftIdMap.get(refund.shift_id);
+          if (!mapped) continue;
+          refund.shift_id = mapped;
+        }
         const orderPayload = {
           id: refund.id,
           shop_id: refund.shop_id,
@@ -435,37 +472,47 @@ export const SyncEngine = {
           offline_created_at: refund.offline_created_at || refund.created_at,
           created_at: refund.created_at || new Date().toISOString()
         };
+        const itemsPayload = (refund.items || []).map((item) => ({
+          id: item.id || crypto.randomUUID(),
+          order_id: refund.id,
+          product_id: item.product_id,
+          product_name: item.product_name,
+          unit_price: item.unit_price,
+          cost_price: item.cost_price || 0,
+          quantity: item.quantity,
+          tax_rate: item.tax_rate || 0,
+          discount_amount: item.discount_amount || 0,
+          total: item.total
+        }));
+        const paymentsPayload = (refund.payments || []).map((pay) => ({
+          id: pay.id || crypto.randomUUID(),
+          order_id: refund.id,
+          amount: pay.amount,
+          payment_method: pay.payment_method || 'cash',
+          reference_no: pay.reference_no || null,
+          reference_code: pay.reference_code || pay.reference_no || null,
+          created_at: pay.created_at || refund.created_at || new Date().toISOString()
+        }));
 
         try {
-          const { error: orderErr } = await supabase.from('orders').upsert([orderPayload]);
-          if (orderErr) {
-            console.warn('[Sync] Refund push error:', orderErr.message);
-            continue;
+          const res = await this.processRefund(orderPayload, itemsPayload, paymentsPayload);
+          if (res.missing) {
+            const { error: orderErr } = await supabase.from('orders').upsert([orderPayload]);
+            if (orderErr) { console.warn('[Sync] Refund push error:', orderErr.message); continue; }
+            if (itemsPayload.length) await supabase.from('order_items').upsert(itemsPayload);
+            if (paymentsPayload.length) await supabase.from('payments').upsert(paymentsPayload);
+          } else if (res.error) {
+            const dup = String(res.error.code) === '23505' || /duplicate key|already (exists|recorded|processed)/i.test(String(res.error.message || ''));
+            if (!dup) {
+              console.warn('[Sync] Refund push error:', res.error.message);
+              if (/^(P0001|42501|22|23)/.test(String(res.error.code || '')) && !this._rejectedNotified.has(refund.id)) {
+                this._rejectedNotified.add(refund.id);
+                const info = await this._diagnostics(refund);
+                window.dispatchEvent(new CustomEvent('qs:sale-rejected', { detail: { id: refund.id, receipt_no: refund.receipt_no, message: res.error.message, info } }));
+              }
+              continue;
+            }
           }
-          const itemsPayload = (refund.items || []).map((item) => ({
-            id: item.id || crypto.randomUUID(),
-            order_id: refund.id,
-            product_id: item.product_id,
-            product_name: item.product_name,
-            unit_price: item.unit_price,
-            cost_price: item.cost_price || 0,
-            quantity: item.quantity,
-            tax_rate: item.tax_rate || 0,
-            discount_amount: item.discount_amount || 0,
-            total: item.total
-          }));
-          if (itemsPayload.length) await supabase.from('order_items').upsert(itemsPayload);
-
-          const paymentsPayload = (refund.payments || []).map((pay) => ({
-            id: pay.id || crypto.randomUUID(),
-            order_id: refund.id,
-            amount: pay.amount,
-            payment_method: pay.payment_method || 'cash',
-            reference_no: pay.reference_no || null,
-            reference_code: pay.reference_code || pay.reference_no || null,
-            created_at: pay.created_at || refund.created_at || new Date().toISOString()
-          }));
-          if (paymentsPayload.length) await supabase.from('payments').upsert(paymentsPayload);
         } catch (err) {
           console.warn('[Sync] Refund push exception:', err);
           continue;

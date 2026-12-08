@@ -1390,26 +1390,37 @@ async function commitRefundTransaction() {
   const fullOrder = { ...orderPayload, items: itemsPayload, payments: paymentsPayload };
 
   let pushedOnline = false;
+  // a shift opened offline only exists on this device until it syncs: the refund waits on the device too
+  const shiftOnlyOnDevice = typeof orderPayload.shift_id === 'string' && orderPayload.shift_id.startsWith('local-');
   // no recent answer from the server -> save on the device at once; otherwise try quickly and fall back
-  if (Net.confirmed() && supabase) {
+  if (!shiftOnlyOnDevice && Net.confirmed() && supabase) {
+    let refusal = null;
     try {
-      const { error: orderErr } = await UI.busy(async () => {
-        const res = await withTimeout(supabase.from('orders').insert([orderPayload]), 6000, 'refund');
-        if (!res.error) {
-          // items and payments together (they used to go one after the other)
+      const res = await UI.busy(async () => {
+        // the server records the refund AND puts the stock back in one step (safe to retry)
+        const r = await withTimeout(SyncEngine.processRefund(orderPayload, itemsPayload, paymentsPayload), 8000, 'refund');
+        if (!r.missing) return r;
+        // server function not installed yet (05_refund_stock_and_shift_people.sql): plain inserts, no stock restore
+        const ins = await withTimeout(supabase.from('orders').insert([orderPayload]), 6000, 'refund');
+        if (!ins.error) {
           await withTimeout(Promise.all([
             itemsPayload.length ? supabase.from('order_items').insert(itemsPayload) : null,
             supabase.from('payments').insert(paymentsPayload),
           ]), 6000, 'refund');
         }
-        return res;
+        return ins;
       }, 'Saving refund...');
-      pushedOnline = !orderErr;
+      const err = res?.error;
+      const duplicate = err && (String(err.code) === '23505' || /duplicate key|already (exists|recorded|processed)/i.test(String(err.message || '')));
+      if (!err || duplicate) pushedOnline = true;
+      else if (/^(P0001|42501|22|23)/.test(String(err.code || ''))) refusal = err.message;
     } catch (e) { pushedOnline = false; }
+    // the server answered and said no (shift closed, product from another store...): tell the cashier, save nothing
+    if (refusal) throw new Error(refusal);
   }
-  // order + receipt copy are written together
-  if (!pushedOnline) await IDB.saveOfflineRefund(fullOrder);
-  await IDB.saveReceipt(fullOrder);
+  // receipt copy (+ the refund waiting to sync, if the server did not get it) + the returned stock, in ONE write
+  await IDB.saveRefundLocally(fullOrder, itemsPayload, !pushedOnline);
+  applyRefundToStockLabels(itemsPayload);
   return { order: fullOrder, synced: pushedOnline };
 }
 
@@ -1850,6 +1861,18 @@ function applySaleToStockLabels(lines) {
     const p = productsList.find((x) => x.id === l.product_id);
     if (!p) return;
     if (p.stock_quantity != null) p.stock_quantity = (parseFloat(p.stock_quantity) || 0) - (parseFloat(l.quantity) || 0);
+    if (p.track_inventory === false) return;
+    const sub = document.querySelector(`#pos-items-container .product-list-row[data-id="${CSS.escape(String(p.id))}"] .m-psub`);
+    if (sub && p.stock_quantity != null) sub.textContent = `${p.stock_quantity} In Stock`;
+  });
+}
+
+// A refund puts stock back: same idea as applySaleToStockLabels, the other way round.
+function applyRefundToStockLabels(lines) {
+  (lines || []).forEach((l) => {
+    const p = productsList.find((x) => x.id === l.product_id);
+    if (!p) return;
+    if (p.stock_quantity != null) p.stock_quantity = (parseFloat(p.stock_quantity) || 0) + (parseFloat(l.quantity) || 0);
     if (p.track_inventory === false) return;
     const sub = document.querySelector(`#pos-items-container .product-list-row[data-id="${CSS.escape(String(p.id))}"] .m-psub`);
     if (sub && p.stock_quantity != null) sub.textContent = `${p.stock_quantity} In Stock`;

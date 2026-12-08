@@ -1,3 +1,24 @@
+# Refunds put stock back + reliable "opened by / closed by" (v1.118.0)
+
+## Run first
+`supabase/05_refund_stock_and_shift_people.sql` (adds new functions, replaces one trigger function body; touches no table, no sale / shift function). Until it is run the app keeps working the old way.
+
+## 1. Refunds did not restore stock - cause
+A sale goes through `process_pos_sale_as`, which takes the stock off `inventory`. A refund was only inserted into `orders` / `order_items` / `payments`: nothing added the stock back to `inventory` (what the POS shows and sells from), and the trigger `fn_deduct_stock_on_order_item` treated the refunded lines like a sale and took them off `products.stock_quantity` a second time. The refund app code also never changed the stock saved on the phone.
+- New server function `process_pos_refund_as`: records the refund and returns the stock in ONE transaction; the same refund id is never applied twice (safe to retry / sync again). Server refusals (closed shift, wrong store) are shown to the cashier instead of silently queued.
+- The trigger now ADDS stock back to `products.stock_quantity` for refund lines.
+- App: `IDB.saveRefundLocally` writes the receipt copy, the waiting refund and the returned stock in one device write, so the item can be sold again immediately, online or offline. Offline refunds sync through the same server function. A refund made in a shift that is still only on the device waits for that shift to sync (before, it could never sync).
+
+## 2. Opened by / closed by - cause
+`open_shift` / `close_shift` record `auth.uid()`, the owner of the login session. After a fast PIN unlock (and always when offline) the person at the till is not the session owner, and shifts queued offline were synced under whoever was signed in later.
+- New `open_shift_as` / `close_shift_as` take the acting person, check they belong to the store, and then run your existing functions as that person (same method as `process_pos_sale_as`).
+- App: opening / closing (online and queued offline) sends the person at the till.
+- Existing rule unchanged: only the person who started a shift, or a manager, can close it.
+
+`sw.js` v34.
+
+---
+
 # Sync fixes + clearer server refusals (v1.117.1)
 - A sale made in a shift that is still only on the device now waits quietly until that shift has synced (it used to be sent too early and refused).
 - When the server refuses an offline shift or a sale, the message now shows the store, cashier, signed-in session and shift ids so the cause can be traced. Each distinct problem is shown once per 10 minutes instead of repeating.

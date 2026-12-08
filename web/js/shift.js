@@ -190,7 +190,7 @@ export const Shift = {
     // Nothing waits on a connection that is not there; the shift is told to the server later (outbox).
     if (!Net.confirmed()) return this._startShiftOffline(shopId, openingCash, notes);
     try {
-      const { data, error } = await withTimeout(supabase.rpc('open_shift', {
+      const { data, error } = await withTimeout(SyncEngine.rpcAs('open_shift', Auth.currentUser?.id, {
         p_shop_id: shopId,
         p_opening_cash: openingCash,
         p_notes: notes || null,
@@ -235,6 +235,8 @@ export const Shift = {
     await IDB.queueOutbox('OPEN_SHIFT', {
       shop_id: shopId,
       localId: localShift.id,
+      by: Auth.currentUser?.id || null,
+      by_name: Auth.currentProfile?.full_name || Auth.currentUser?.email || null,
       opening_cash: openedCash,
       notes: notes || null,
       device: String(navigator.userAgent || '').slice(0, 120),
@@ -273,7 +275,7 @@ export const Shift = {
 
     this.closingLocally = true;
     try {
-      const { data, error } = await UI.busy(() => withTimeout(supabase.rpc('close_shift', {
+      const { data, error } = await UI.busy(() => withTimeout(SyncEngine.rpcAs('close_shift', Auth.currentUser?.id, {
         p_shift_id: s.id, p_actual_cash: countedCash, p_notes: notes || null,
       }), 8000, 'close shift'), 'Closing shift...');
       if (error) {
@@ -321,6 +323,8 @@ export const Shift = {
     await IDB.queueOutbox('CLOSE_SHIFT', {
       shop_id: Auth.currentShop?.id || s.shop_id || null,
       shift_id: s.id,
+      by: Auth.currentUser?.id || null,
+      by_name: Auth.currentProfile?.full_name || Auth.currentUser?.email || null,
       actual_cash: countedCash,
       notes: notes || null,
       closed_at: now,

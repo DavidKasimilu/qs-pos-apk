@@ -244,6 +244,50 @@ export const IDB = {
     });
   },
 
+  // A refund, saved on the device in ONE transaction: the receipt copy, the refund waiting to sync (only when the
+  // server did not get it yet) and the returned stock added back, so the POS can sell those items again at once -
+  // online or offline. The server puts the stock back for real when it records the refund; the next catalog sync
+  // then replaces these numbers with the server's.
+  async saveRefundLocally(order, lines, pending) {
+    await this.ensureDb();
+    const todo = (lines || []).map((l) => ({ id: l.product_id, qty: parseFloat(l.quantity) || 0 })).filter((l) => l.id && l.qty > 0);
+    const rec = order.created_at ? order : { ...order, created_at: new Date().toISOString() };
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['cached_inventory', 'cached_catalog', 'offline_refunds', 'cached_receipts'], 'readwrite');
+      if (pending) tx.objectStore('offline_refunds').put(rec);
+      const rs = tx.objectStore('cached_receipts');
+      rs.put(rec);
+      let seen = 0;
+      const cur = rs.index('created_at').openCursor(null, 'prev');
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) return;
+        seen += 1;
+        if (seen > this.MAX_RECEIPTS) c.delete();
+        c.continue();
+      };
+      const invStore = tx.objectStore('cached_inventory');
+      const catStore = tx.objectStore('cached_catalog');
+      const invIndex = invStore.index('product_id');
+      const stamp = new Date().toISOString();
+      todo.forEach(({ id, qty }) => {
+        const invReq = invIndex.get(id);
+        invReq.onsuccess = () => {
+          const r = invReq.result;
+          if (r) { r.quantity_on_hand = (parseFloat(r.quantity_on_hand) || 0) + qty; r.updated_at = stamp; invStore.put(r); }
+        };
+        const catReq = catStore.get(id);
+        catReq.onsuccess = () => {
+          const prod = catReq.result;
+          if (prod && prod.stock_quantity !== undefined) { prod.stock_quantity = (parseFloat(prod.stock_quantity) || 0) + qty; catStore.put(prod); }
+        };
+      });
+      tx.oncomplete = () => resolve(rec);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Could not save the refund on this device'));
+    });
+  },
+
   // Same as decrementLocalStock but for a whole sale in ONE transaction (one disk commit instead of one per line)
   async decrementLocalStockBatch(lines) {
     await this.ensureDb();
