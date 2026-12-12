@@ -79,6 +79,22 @@ public class QSPrinterPlugin extends Plugin {
   }
 
   // ------------------------------------------------------------------ methods
+  // Opens a web address in the phone's own browser (not an in-app tab), e.g. the Back Office.
+  @PluginMethod
+  public void openExternal(PluginCall call) {
+    String url = call.getString("url", "");
+    if (url == null || !url.matches("(?i)^https?://.+")) { call.reject("Invalid address."); return; }
+    try {
+      Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+      i.addCategory(Intent.CATEGORY_BROWSABLE);
+      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      getContext().startActivity(i);
+      call.resolve();
+    } catch (Exception e) {
+      call.reject("No browser found on this device.");
+    }
+  }
+
   @PluginMethod
   public void openBluetoothSettings(PluginCall call) {
     try {

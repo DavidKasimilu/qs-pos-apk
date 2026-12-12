@@ -1509,7 +1509,13 @@ function bindTerminalActions() {
   if (backOfficeLink) {
     backOfficeLink.onclick = (e) => {
       e.preventDefault();
-      window.open(CONFIG.BACKOFFICE_URL, '_blank');
+      // Plain redirect to the Back Office site in the device's own browser: no email, no auto sign-in.
+      const url = CONFIG.BACKOFFICE_URL;
+      if (window.QS_NATIVE && window.QS_PRINTER && window.QS_PRINTER.openExternal) {
+        window.QS_PRINTER.openExternal({ url }).catch(() => window.open(url, '_blank'));
+      } else {
+        window.open(url, '_blank', 'noopener');
+      }
     };
   }
 

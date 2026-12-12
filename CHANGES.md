@@ -1,3 +1,10 @@
+# Back Office opens in the phone's browser (v1.118.1)
+- The **Back Office** menu item (only for roles with Back Office access) now simply opens `https://quicksellke.com` in the device's own browser. No email is passed and nothing is signed in automatically; the person signs in there themselves.
+- Before, it opened in an in-app browser tab. A small native method `openExternal` (in `QSPrinterPlugin.java`) now hands the address to Android's default browser. In a normal browser it opens a new tab.
+- The address lives in `web/js/config.js` (`BACKOFFICE_URL`). `sw.js` v35.
+
+---
+
 # Refunds put stock back + reliable "opened by / closed by" (v1.118.0)
 
 ## Run first

@@ -5,12 +5,12 @@ export const CONFIG = {
   // Public Anon / Publishable Key
   SUPABASE_ANON_KEY: 'sb_publishable_wc82l8uhVqffrUhY3-XTng_GtISnSLx',
 
-  // Link to the Backoffice Web Portal on GitHub Pages
-  BACKOFFICE_URL: 'https://davidkasimilu.github.io/QuickSellPOS/',
+  // Link to the Backoffice Web Portal (opened in the device browser, no auto login)
+  BACKOFFICE_URL: 'https://quicksellke.com',
 
   // Hardware profile & terminal identity metadata
   DEVICE_NAME: 'Android Mobile POS',
-  APP_VERSION: '1.115.0',
+  APP_VERSION: '1.118.1',
   PLATFORM: 'mobile_pwa',
   HEARTBEAT_INTERVAL_MS: 45000,
 
